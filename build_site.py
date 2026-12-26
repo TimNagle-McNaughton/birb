@@ -54,7 +54,7 @@ SPEC_FREQ_MIN_HZ = 150
 SPEC_FREQ_MAX_HZ = 8000
 SPEC_LOW_FREQ_MAX_HZ = 3000      # Auto-zoom for owls, doves, loons, etc.
 SPEC_DYNAMIC_RANGE_DB = 55
-SPEC_CMAP = "magma"
+SPEC_CMAP = "viridis"
 SPEC_DPI = 95
 
 _LOW_FREQ_KEYWORDS = ("owl", "dove", "pigeon", "loon", "bittern", "grouse", "rail", "turkey")
@@ -200,8 +200,8 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
         times + time_offset, freqs[f_mask], vis_db,
         shading="auto", cmap=SPEC_CMAP, vmin=vmin, vmax=vmax,
     )
-    ax.axvline(det_start, color="#00e5ff", linestyle="--", linewidth=1.2, alpha=0.92, label="BirdNET window")
-    ax.axvline(det_end, color="#00e5ff", linestyle="--", linewidth=1.2, alpha=0.92)
+    ax.axvline(det_start, color="#ff8a65", linestyle="--", linewidth=1.3, alpha=0.95, label="BirdNET window")
+    ax.axvline(det_end, color="#ff8a65", linestyle="--", linewidth=1.3, alpha=0.95)
     ax.set_ylim(f_min, f_max)
     ax.set_ylabel("Freq (Hz)", fontsize=8.5)
     ax.set_xlabel("Time in Recording (s)", fontsize=8.5)
