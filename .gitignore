@@ -1,0 +1,7 @@
+# Raw AudioMoth audio and local working files (do NOT commit to public GitHub Pages)
+recordings/
+extracted_clips/
+__pycache__/
+.ipynb_checkpoints/
+.env
+*.env

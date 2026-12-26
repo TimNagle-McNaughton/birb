@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backyard Birds — AudioMoth Dashboard</title>
+<style>
+  :root {
+    --bg: #f4f6f2;
+    --surface: #ffffff;
+    --border: #dde3da;
+    --text: #1c241e;
+    --muted: #5b695e;
+    --accent: #2f6f4e;
+    --accent-soft: #e6f2eb;
+    --accent-dark: #214f37;
+    --badge: #2457a7;
+    --unrec: #eaede8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .wrap {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 20px 16px 48px;
+  }
+  header {
+    background: linear-gradient(135deg, #244f38 0%, #3a7554 100%);
+    color: #fff;
+    padding: 24px 24px 20px;
+    border-radius: 14px;
+    margin-bottom: 16px;
+    box-shadow: 0 4px 16px rgba(28, 36, 30, 0.12);
+  }
+  header h1 { margin: 0 0 4px; font-size: clamp(22px, 4vw, 30px); letter-spacing: -0.02em; }
+  header p { margin: 0; opacity: 0.9; font-size: 14px; }
+  .updated { margin-top: 8px; font-size: 12px; opacity: 0.8; }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .stat .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .stat .value { font-size: 22px; font-weight: 700; color: var(--accent-dark); margin-top: 2px; }
+  .stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card h2 .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+
+  .controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+    align-items: end;
+  }
+  .ctrl label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .ctrl label span.val { color: var(--accent-dark); font-variant-numeric: tabular-nums; }
+  .ctrl input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .ctrl select, .ctrl input[type="search"] {
+    width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 13px;
+    background: #fff;
+    color: var(--text);
+  }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    background: #f8faf7;
+    color: var(--text);
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  button:hover { background: var(--accent-soft); border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover { background: var(--accent-dark); }
+
+  /* Bar chart */
+  .bars { display: flex; flex-direction: column; gap: 6px; }
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(135px, 210px) 1fr 44px;
+    gap: 10px;
+    align-items: center;
+    cursor: pointer;
+    padding: 3px 6px;
+    border-radius: 6px;
+    transition: background 0.12s;
+  }
+  .bar-row:hover { background: var(--accent-soft); }
+  .bar-row.active { background: #d2e8db; }
+  .bar-label { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar-track { background: #edf1eb; border-radius: 5px; height: 18px; overflow: hidden; }
+  .bar-fill { background: linear-gradient(90deg, #2f6f4e, #5ca17b); height: 100%; border-radius: 5px; min-width: 3px; }
+  .bar-count { font-size: 12.5px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  /* Heatmap */
+  .hm-scroll { overflow-x: auto; padding-bottom: 4px; }
+  .hm-grid {
+    display: grid;
+    grid-template-columns: repeat(24, minmax(30px, 1fr));
+    gap: 3px;
+    min-width: 720px;
+  }
+  .hm-cell {
+    height: 36px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid rgba(0, 0, 0, 0.04);
+  }
+  .hm-cell.unrec { background: var(--unrec); color: transparent; }
+  .hm-hour {
+    text-align: center;
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.2;
+    padding-top: 3px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hm-hour .min { display: block; font-size: 9.5px; opacity: 0.78; }
+  .hm-legend {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .hm-swatch {
+    width: 14px; height: 14px; border-radius: 3px; display: inline-block; vertical-align: middle; margin-right: 4px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+  }
+
+  /* Species cards */
+  .species-list { display: flex; flex-direction: column; gap: 10px; }
+  details.sp-card {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: #fff;
+    overflow: hidden;
+  }
+  details.sp-card > summary {
+    cursor: pointer;
+    padding: 11px 14px;
+    background: #f5f7f3;
+    list-style-position: inside;
+    display: flow-root;
+  }
+  details.sp-card > summary:hover { background: var(--accent-soft); }
+  .sp-name { font-weight: 700; font-size: 15px; }
+  .sp-sci { font-style: italic; font-size: 12.5px; color: var(--muted); margin-left: 6px; }
+  .sp-stats { float: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; }
+  .clips-wrap { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .clip-card {
+    border: 1px solid #e6eae3;
+    border-radius: 8px;
+    padding: 9px 10px;
+    background: #fafbf9;
+  }
+  .clip-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    margin-bottom: 6px;
+  }
+  .badge {
+    background: var(--badge);
+    color: #fff;
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  audio { height: 32px; max-width: 100%; }
+  .clip-card img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 5px;
+    border: 1px solid #e5e7eb;
+  }
+  .empty {
+    text-align: center;
+    padding: 28px 16px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  footer {
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 24px;
+  }
+  @media (max-width: 640px) {
+    .bar-row { grid-template-columns: 120px 1fr 36px; }
+    .sp-stats { float: none; display: block; margin-top: 2px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Backyard Birds — AudioMoth Dashboard</h1>
+    <p>Albuquerque, NM &middot; Passive acoustic monitoring powered by BirdNET-Analyzer</p>
+    <div class="updated" id="meta-line"></div>
+  </header>
+
+  <section class="stats" id="stats-grid"></section>
+
+  <section class="card">
+    <div class="controls">
+      <div class="ctrl">
+        <label for="conf-slider">Min Confidence <span class="val" id="conf-val">0.50</span></label>
+        <input id="conf-slider" type="range" min="0.50" max="0.98" step="0.01" value="0.50">
+      </div>
+      <div class="ctrl">
+        <label for="species-select">Species</label>
+        <select id="species-select"><option value="">All species</option></select>
+      </div>
+      <div class="ctrl">
+        <label for="search-input">Search</label>
+        <input id="search-input" type="search" placeholder="Filter species name...">
+      </div>
+      <div class="ctrl">
+        <label for="sort-select">Sort by</label>
+        <select id="sort-select">
+          <option value="count">Detection count</option>
+          <option value="max_conf">Highest confidence</option>
+          <option value="alpha">Name (A–Z)</option>
+        </select>
+      </div>
+      <div class="btn-row">
+        <button id="btn-expand">Expand all</button>
+        <button id="btn-collapse">Collapse all</button>
+        <button id="btn-reset" class="primary">Reset</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Detection Frequency <span class="hint">Click a bar to filter to that species</span></h2>
+    <div class="bars" id="bar-chart"></div>
+  </section>
+
+  <section class="card">
+    <h2>Hourly Call Rate <span class="hint" id="hm-subtitle">Color = detections per recorded hour &middot; Number = raw count</span></h2>
+    <div class="hm-scroll">
+      <div class="hm-grid" id="hm-grid"></div>
+      <div class="hm-grid" id="hm-labels"></div>
+    </div>
+    <div class="hm-legend">
+      <span><span class="hm-swatch" style="background:var(--unrec)"></span>No recordings</span>
+      <span><span class="hm-swatch" style="background:#f3f7f2"></span>Recorded, 0 detections</span>
+      <span><span class="hm-swatch" style="background:#74b49b"></span>Moderate rate</span>
+      <span><span class="hm-swatch" style="background:#1c4d3a"></span>Peak rate</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Species Clips &amp; Spectrograms <span class="hint" id="sp-summary"></span></h2>
+    <div class="species-list" id="species-list"></div>
+  </section>
+
+  <footer>
+    Detections generated locally with BirdNET-Analyzer &amp; AudioMoth. Clips are high-pass filtered (200 Hz) to reduce wind/traffic rumble.
+  </footer>
+</div>
+
+<script>
+const DATA = {"meta":{"span":"Dec 24\u2013Dec 25, 2026","total_files":284,"total_hours":4.33,"temp_range":"-5.8\u201314.7\u00b0C","volt_range":"4.6\u20134.9V","min_conf":0.5,"top_n":3,"generated":"Dec 26, 2026 02:10 PM"},"effort_min":[0.0,13.75,55.0,41.25,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,55.0,94.95,0.0,0.0,0.0,0.0,0.0,0.0],"detections":[{"sp":"Rufous Hummingbird","sci":"Selasphorus rufus","conf":0.5417,"hr":17},{"sp":"Mallard","sci":"Anas platyrhynchos","conf":0.6866,"hr":17},{"sp":"Black-billed Cuckoo","sci":"Coccyzus erythropthalmus","conf":0.5972,"hr":1},{"sp":"Western Screech-Owl","sci":"Megascops kennicottii","conf":0.9868,"hr":2},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7918,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9395,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5943,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6925,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7878,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5848,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7658,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9459,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6834,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9602,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9634,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9193,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7807,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.977,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9976,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9673,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9926,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9977,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8479,"hr":16},{"sp":"Western Bluebird","sci":"Sialia mexicana","conf":0.5681,"hr":16},{"sp":"Western Bluebird","sci":"Sialia mexicana","conf":0.5708,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9833,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9193,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.996,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9896,"hr":16},{"sp":"Lesser Goldfinch","sci":"Spinus psaltria","conf":0.5266,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7622,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8754,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8093,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9823,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8839,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.695,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7566,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5989,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9877,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7189,"hr":16},{"sp":"Evening Grosbeak","sci":"Coccothraustes vespertinus","conf":0.8588,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8282,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.952,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9189,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9575,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.593,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7863,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6993,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6633,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6367,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9556,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8246,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9799,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9186,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7011,"hr":16},{"sp":"Anna's Hummingbird","sci":"Calypte anna","conf":0.6558,"hr":16},{"sp":"Mourning Dove","sci":"Zenaida macroura","conf":0.5451,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7253,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6218,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8659,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5528,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7991,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7972,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7093,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9102,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9347,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5142,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7717,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.5947,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8137,"hr":16},{"sp":"Eastern Screech-Owl","sci":"Megascops asio","conf":0.5714,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6275,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.549,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7479,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8833,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7904,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9471,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9554,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6243,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8237,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6728,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.532,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8517,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6117,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9387,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9549,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6611,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9894,"hr":16},{"sp":"Lapland Longspur","sci":"Calcarius lapponicus","conf":0.7007,"hr":16},{"sp":"Lesser Goldfinch","sci":"Spinus psaltria","conf":0.5021,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7176,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9559,"hr":16},{"sp":"Flammulated Owl","sci":"Psiloscops flammeolus","conf":0.5517,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7864,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8433,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9648,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6003,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.8296,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.6564,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.7685,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.9613,"hr":16},{"sp":"House Finch","sci":"Haemorhous mexicanus","conf":0.965,"hr":16},{"sp":"Eurasian Collared-Dove","sci":"Streptopelia decaocto","conf":0.6293,"hr":16},{"sp":"Flammulated Owl","sci":"Psiloscops flammeolus","conf":0.7561,"hr":16},{"sp":"Canada Goose","sci":"Branta canadensis","conf":0.7593,"hr":17},{"sp":"Common Ground Dove","sci":"Columbina passerina","conf":0.5323,"hr":17},{"sp":"Tundra Swan","sci":"Cygnus columbianus","conf":0.5978,"hr":17},{"sp":"Flammulated Owl","sci":"Psiloscops flammeolus","conf":0.6802,"hr":17},{"sp":"Flammulated Owl","sci":"Psiloscops flammeolus","conf":0.8314,"hr":17}],"clips":{"House Finch":[{"conf":0.9977,"file":"20261225_160500.WAV","when":"Dec 25, 04:05 PM","win_start":18.0,"win_end":21.0,"audio":"clips/House_Finch_20261225_160500_18s.wav","spec":"specs/House_Finch_20261225_160500_18s.png"},{"conf":0.9976,"file":"20261225_160500.WAV","when":"Dec 25, 04:05 PM","win_start":6.0,"win_end":9.0,"audio":"clips/House_Finch_20261225_160500_6s.wav","spec":"specs/House_Finch_20261225_160500_6s.png"},{"conf":0.996,"file":"20261225_160700.WAV","when":"Dec 25, 04:07 PM","win_start":33.0,"win_end":36.0,"audio":"clips/House_Finch_20261225_160700_33s.wav","spec":"specs/House_Finch_20261225_160700_33s.png"}],"Western Screech-Owl":[{"conf":0.9868,"file":"20261225_020200.WAV","when":"Dec 25, 02:02 AM","win_start":9.0,"win_end":12.0,"audio":"clips/Western_Screech-Owl_20261225_020200_9s.wav","spec":"specs/Western_Screech-Owl_20261225_020200_9s.png"}],"Evening Grosbeak":[{"conf":0.8588,"file":"20261225_161500.WAV","when":"Dec 25, 04:15 PM","win_start":36.0,"win_end":39.0,"audio":"clips/Evening_Grosbeak_20261225_161500_36s.wav","spec":"specs/Evening_Grosbeak_20261225_161500_36s.png"}],"Flammulated Owl":[{"conf":0.8314,"file":"20261225_175200.WAV","when":"Dec 25, 05:52 PM","win_start":24.0,"win_end":27.0,"audio":"clips/Flammulated_Owl_20261225_175200_24s.wav","spec":"specs/Flammulated_Owl_20261225_175200_24s.png"},{"conf":0.7561,"file":"20261225_165800.WAV","when":"Dec 25, 04:58 PM","win_start":0.0,"win_end":3.0,"audio":"clips/Flammulated_Owl_20261225_165800_0s.wav","spec":"specs/Flammulated_Owl_20261225_165800_0s.png"},{"conf":0.6802,"file":"20261225_174400.WAV","when":"Dec 25, 05:44 PM","win_start":15.0,"win_end":18.0,"audio":"clips/Flammulated_Owl_20261225_174400_15s.wav","spec":"specs/Flammulated_Owl_20261225_174400_15s.png"}],"Canada Goose":[{"conf":0.7593,"file":"20261225_172900.WAV","when":"Dec 25, 05:29 PM","win_start":39.0,"win_end":42.0,"audio":"clips/Canada_Goose_20261225_172900_39s.wav","spec":"specs/Canada_Goose_20261225_172900_39s.png"}],"Lapland Longspur":[{"conf":0.7007,"file":"20261225_163300.WAV","when":"Dec 25, 04:33 PM","win_start":51.0,"win_end":54.0,"audio":"clips/Lapland_Longspur_20261225_163300_51s.wav","spec":"specs/Lapland_Longspur_20261225_163300_51s.png"}],"Mallard":[{"conf":0.6866,"file":"20261224_173000.WAV","when":"Dec 24, 05:30 PM","win_start":45.0,"win_end":48.0,"audio":"clips/Mallard_20261224_173000_45s.wav","spec":"specs/Mallard_20261224_173000_45s.png"}],"Anna's Hummingbird":[{"conf":0.6558,"file":"20261225_162700.WAV","when":"Dec 25, 04:27 PM","win_start":33.0,"win_end":36.0,"audio":"clips/Anna_s_Hummingbird_20261225_162700_33s.wav","spec":"specs/Anna_s_Hummingbird_20261225_162700_33s.png"}],"Eurasian Collared-Dove":[{"conf":0.6293,"file":"20261225_165400.WAV","when":"Dec 25, 04:54 PM","win_start":9.0,"win_end":12.0,"audio":"clips/Eurasian_Collared-Dove_20261225_165400_9s.wav","spec":"specs/Eurasian_Collared-Dove_20261225_165400_9s.png"}],"Tundra Swan":[{"conf":0.5978,"file":"20261225_174000.WAV","when":"Dec 25, 05:40 PM","win_start":48.0,"win_end":51.0,"audio":"clips/Tundra_Swan_20261225_174000_48s.wav","spec":"specs/Tundra_Swan_20261225_174000_48s.png"}],"Black-billed Cuckoo":[{"conf":0.5972,"file":"20261225_015900.WAV","when":"Dec 25, 01:59 AM","win_start":36.0,"win_end":39.0,"audio":"clips/Black-billed_Cuckoo_20261225_015900_36s.wav","spec":"specs/Black-billed_Cuckoo_20261225_015900_36s.png"}],"Eastern Screech-Owl":[{"conf":0.5714,"file":"20261225_162900.WAV","when":"Dec 25, 04:29 PM","win_start":27.0,"win_end":30.0,"audio":"clips/Eastern_Screech-Owl_20261225_162900_27s.wav","spec":"specs/Eastern_Screech-Owl_20261225_162900_27s.png"}],"Western Bluebird":[{"conf":0.5708,"file":"20261225_160600.WAV","when":"Dec 25, 04:06 PM","win_start":24.0,"win_end":27.0,"audio":"clips/Western_Bluebird_20261225_160600_24s.wav","spec":"specs/Western_Bluebird_20261225_160600_24s.png"},{"conf":0.5681,"file":"20261225_160600.WAV","when":"Dec 25, 04:06 PM","win_start":21.0,"win_end":24.0,"audio":"clips/Western_Bluebird_20261225_160600_21s.wav","spec":"specs/Western_Bluebird_20261225_160600_21s.png"}],"Mourning Dove":[{"conf":0.5451,"file":"20261225_162700.WAV","when":"Dec 25, 04:27 PM","win_start":42.0,"win_end":45.0,"audio":"clips/Mourning_Dove_20261225_162700_42s.wav","spec":"specs/Mourning_Dove_20261225_162700_42s.png"}],"Rufous Hummingbird":[{"conf":0.5417,"file":"20261224_172300.WAV","when":"Dec 24, 05:23 PM","win_start":51.0,"win_end":54.0,"audio":"clips/Rufous_Hummingbird_20261224_172300_51s.wav","spec":"specs/Rufous_Hummingbird_20261224_172300_51s.png"}],"Common Ground Dove":[{"conf":0.5323,"file":"20261225_174000.WAV","when":"Dec 25, 05:40 PM","win_start":39.0,"win_end":42.0,"audio":"clips/Common_Ground_Dove_20261225_174000_39s.wav","spec":"specs/Common_Ground_Dove_20261225_174000_39s.png"}],"Lesser Goldfinch":[{"conf":0.5266,"file":"20261225_160800.WAV","when":"Dec 25, 04:08 PM","win_start":18.0,"win_end":21.0,"audio":"clips/Lesser_Goldfinch_20261225_160800_18s.wav","spec":"specs/Lesser_Goldfinch_20261225_160800_18s.png"},{"conf":0.5021,"file":"20261225_163700.WAV","when":"Dec 25, 04:37 PM","win_start":9.0,"win_end":12.0,"audio":"clips/Lesser_Goldfinch_20261225_163700_9s.wav","spec":"specs/Lesser_Goldfinch_20261225_163700_9s.png"}]}};
+
+const slider = document.getElementById("conf-slider");
+const confVal = document.getElementById("conf-val");
+const speciesSelect = document.getElementById("species-select");
+const searchInput = document.getElementById("search-input");
+const sortSelect = document.getElementById("sort-select");
+
+slider.min = DATA.meta.min_conf.toFixed(2);
+slider.value = DATA.meta.min_conf.toFixed(2);
+confVal.textContent = Number(slider.value).toFixed(2);
+
+document.getElementById("meta-line").textContent =
+  `${DATA.meta.span} · ${DATA.meta.total_files} recordings · Updated ${DATA.meta.generated}`;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, ch => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]
+  ));
+}
+
+function rateColor(rate, maxRate) {
+  if (!maxRate || rate <= 0) return "#f3f7f2";
+  const t = Math.min(1, rate / maxRate);
+  // Soft mint (#d7efe3) -> deep forest (#1c4d3a)
+  const r = Math.round(215 + (28 - 215) * t);
+  const g = Math.round(239 + (77 - 239) * t);
+  const b = Math.round(227 + (58 - 227) * t);
+  return `rgb(${r},${g},${b})`;
+}
+
+function getFilteredDetections(minConf, spFilter, query) {
+  return DATA.detections.filter(d => {
+    if (d.conf < minConf) return false;
+    if (spFilter && d.sp !== spFilter) return false;
+    if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) return false;
+    return true;
+  });
+}
+
+function populateSpeciesSelect(minConf) {
+  const current = speciesSelect.value;
+  const counts = {};
+  for (const d of DATA.detections) {
+    if (d.conf >= minConf) counts[d.sp] = (counts[d.sp] || 0) + 1;
+  }
+  const names = Object.keys(counts).sort();
+  speciesSelect.innerHTML = `<option value="">All species (${names.length})</option>` +
+    names.map(n => `<option value="${esc(n)}">${esc(n)} (${counts[n]})</option>`).join("");
+  if (names.includes(current)) speciesSelect.value = current;
+}
+
+function render(openOverride = null) {
+  const minConf = parseFloat(slider.value);
+  confVal.textContent = minConf.toFixed(2);
+  populateSpeciesSelect(minConf);
+
+  const spFilter = speciesSelect.value;
+  const query = searchInput.value.trim().toLowerCase();
+  const sortBy = sortSelect.value;
+
+  const dets = getFilteredDetections(minConf, spFilter, query);
+
+  // Aggregate species stats
+  const spMap = {};
+  for (const d of dets) {
+    if (!spMap[d.sp]) {
+      spMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
+    }
+    spMap[d.sp].count += 1;
+    if (d.conf > spMap[d.sp].maxConf) spMap[d.sp].maxConf = d.conf;
+  }
+  const spStats = Object.values(spMap);
+  spStats.sort((a, b) => {
+    if (sortBy === "max_conf") return b.maxConf - a.maxConf || b.count - a.count;
+    if (sortBy === "alpha") return a.sp.localeCompare(b.sp);
+    return b.count - a.count || b.maxConf - a.maxConf;
+  });
+
+  // Top stats
+  const topSp = spStats.length ? spStats.reduce((a, b) => b.count > a.count ? b : a) : null;
+  document.getElementById("stats-grid").innerHTML = `
+    <div class="stat"><div class="label">Species</div><div class="value">${spStats.length}</div><div class="sub">at conf ≥ ${minConf.toFixed(2)}</div></div>
+    <div class="stat"><div class="label">Detections</div><div class="value">${dets.length}</div><div class="sub">${spFilter ? esc(spFilter) : "across all hours"}</div></div>
+    <div class="stat"><div class="label">Recording Time</div><div class="value">${DATA.meta.total_hours.toFixed(1)} h</div><div class="sub">${DATA.meta.total_files} eligible WAVs</div></div>
+    <div class="stat"><div class="label">Most Frequent</div><div class="value" style="font-size:16px;padding-top:4px">${topSp ? esc(topSp.sp) : "—"}</div><div class="sub">${topSp ? `${topSp.count} det(s), max ${topSp.maxConf.toFixed(2)}` : "none matching"}</div></div>
+    <div class="stat"><div class="label">Temp Range</div><div class="value">${esc(DATA.meta.temp_range)}</div><div class="sub">Battery ${esc(DATA.meta.volt_range)}</div></div>
+  `;
+
+  // Bar chart
+  const barEl = document.getElementById("bar-chart");
+  if (!spStats.length) {
+    barEl.innerHTML = `<div class="empty">No detections match your current filters.</div>`;
+  } else {
+    const maxCnt = Math.max(...spStats.map(s => s.count));
+    barEl.innerHTML = spStats.map(s => {
+      const pct = (s.count / maxCnt) * 100;
+      const active = spFilter === s.sp ? " active" : "";
+      return `<div class="bar-row${active}" data-sp="${esc(s.sp)}" title="Click to filter to ${esc(s.sp)}">
+        <div class="bar-label">${esc(s.sp)}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="bar-count">${s.count}</div>
+      </div>`;
+    }).join("");
+    barEl.querySelectorAll(".bar-row").forEach(row => {
+      row.addEventListener("click", () => {
+        const name = row.dataset.sp;
+        speciesSelect.value = (speciesSelect.value === name) ? "" : name;
+        render();
+      });
+    });
+  }
+
+  // Hourly effort-normalized heatmap
+  const hourCounts = new Array(24).fill(0);
+  for (const d of dets) {
+    if (d.hr >= 0 && d.hr < 24) hourCounts[d.hr] += 1;
+  }
+  const rates = DATA.effort_min.map((m, h) => m > 0 ? hourCounts[h] / (m / 60) : null);
+  const maxRate = Math.max(0, ...rates.filter(r => r !== null));
+  document.getElementById("hm-subtitle").textContent = spFilter
+    ? `${spFilter} — color = det/hr recorded · number = raw count`
+    : "All matching species — color = det/hr recorded · number = raw count";
+
+  document.getElementById("hm-grid").innerHTML = rates.map((r, h) => {
+    const mins = Math.round(DATA.effort_min[h]);
+    if (r === null) {
+      return `<div class="hm-cell unrec" title="${String(h).padStart(2,"0")}:00 — no recordings"></div>`;
+    }
+    const cnt = hourCounts[h];
+    const bg = rateColor(r, maxRate);
+    const fg = (maxRate > 0 && r / maxRate > 0.55) ? "#ffffff" : "#1c241e";
+    return `<div class="hm-cell" style="background:${bg};color:${fg}" title="${String(h).padStart(2,"0")}:00 · ${cnt} det(s) in ${mins} min (${r.toFixed(1)}/hr)">${cnt}</div>`;
+  }).join("");
+
+  document.getElementById("hm-labels").innerHTML = DATA.effort_min.map((m, h) => {
+    const hh = String(h).padStart(2, "0");
+    return `<div class="hm-hour">${hh}${m > 0 ? `<span class="min">${Math.round(m)}m</span>` : ""}</div>`;
+  }).join("");
+
+  // Species cards
+  const listEl = document.getElementById("species-list");
+  document.getElementById("sp-summary").textContent = `${spStats.length} species shown`;
+  if (!spStats.length) {
+    listEl.innerHTML = `<div class="empty">Try lowering the confidence slider or clearing search.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = spStats.map((s, idx) => {
+    const clips = (DATA.clips[s.sp] || []).filter(c => c.conf >= minConf);
+    const isOpen = openOverride !== null
+      ? openOverride
+      : (spStats.length === 1 || idx < 2);
+    const clipHtml = clips.length
+      ? clips.map(c => `
+          <div class="clip-card">
+            <div class="clip-meta">
+              <span class="badge">${c.conf.toFixed(2)}</span>
+              <strong>${esc(c.when)}</strong>
+              <span>${esc(c.file)} &middot; ${c.win_start.toFixed(1)}–${c.win_end.toFixed(1)}s</span>
+              <audio controls preload="none" src="${esc(c.audio)}"></audio>
+            </div>
+            <img loading="lazy" src="${esc(c.spec)}" alt="${esc(s.sp)} spectrogram">
+          </div>
+        `).join("")
+      : `<div class="empty" style="padding:12px">No preview clips saved at ≥ ${minConf.toFixed(2)} (showing top ${DATA.meta.top_n} clips per species).</div>`;
+
+    return `
+      <details class="sp-card"${isOpen ? " open" : ""}>
+        <summary>
+          <span class="sp-name">${esc(s.sp)}</span>
+          <span class="sp-sci">(${esc(s.sci)})</span>
+          <span class="sp-stats">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</span>
+        </summary>
+        <div class="clips-wrap">${clipHtml}</div>
+      </details>
+    `;
+  }).join("");
+}
+
+slider.addEventListener("input", () => render());
+speciesSelect.addEventListener("change", () => render());
+searchInput.addEventListener("input", () => render());
+sortSelect.addEventListener("change", () => render());
+document.getElementById("btn-expand").addEventListener("click", () => render(true));
+document.getElementById("btn-collapse").addEventListener("click", () => render(false));
+document.getElementById("btn-reset").addEventListener("click", () => {
+  slider.value = DATA.meta.min_conf.toFixed(2);
+  speciesSelect.value = "";
+  searchInput.value = "";
+  sortSelect.value = "count";
+  render();
+});
+
+render();
+</script>
+</body>
+</html>
