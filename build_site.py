@@ -1019,7 +1019,7 @@ function packSpiralCollage(items, canvasW, canvasH) {
       w: gw * cellPx,
       h: gh * cellPx,
       flipped,
-      z: 100 - i,
+      z: 10 + i,  // Smaller birds sit above larger transparent bounding boxes so all remain clickable
       found,
     });
   }
