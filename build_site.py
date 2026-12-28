@@ -16,7 +16,8 @@ import re
 import shutil
 import struct
 import wave
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
@@ -30,6 +31,7 @@ from scipy.signal import butter, resample_poly, sosfiltfilt, spectrogram as scip
 SITE_TITLE = "Backyard Birds — AudioMoth Dashboard"
 SITE_LOCATION_LABEL = "Albuquerque, NM"  # Keep general (no exact GPS coords on public Pages)
 SITE_SUBTITLE = "Passive acoustic monitoring powered by BirdNET-Analyzer"
+TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuquerque, NM)
 
 AUDIO_PATH = "./recordings"
 RESULTS_CSV = "./detections_cache.csv"
@@ -70,10 +72,26 @@ def sanitize_filename(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
 
 
-def parse_audiomoth_filename(filename):
+def parse_utc_offset(tz_label):
+    """Parse AudioMoth ICMT timezone label like 'UTC', 'UTC-7', or 'UTC+5:30'."""
+    if not tz_label:
+        return timezone.utc
+    s = tz_label.strip().upper()
+    if s in ("UTC", "GMT", "Z"):
+        return timezone.utc
+    m = re.match(r"^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$", s)
+    if not m:
+        return timezone.utc
+    sign = 1 if m.group(1) == "+" else -1
+    hours = int(m.group(2))
+    mins = int(m.group(3) or 0)
+    return timezone(sign * timedelta(hours=hours, minutes=mins))
+
+
+def parse_audiomoth_filename(filename, src_tz=timezone.utc):
     stem = os.path.splitext(os.path.basename(filename))[0]
     try:
-        return datetime.strptime(stem, "%Y%m%d_%H%M%S")
+        return datetime.strptime(stem, "%Y%m%d_%H%M%S").replace(tzinfo=src_tz).astimezone(TIME_ZONE)
     except ValueError:
         return None
 
@@ -120,15 +138,15 @@ def scan_inventory(audio_dir):
         except Exception:
             continue
 
-        ts = parse_audiomoth_filename(fp)
-        if ts is None:
-            comment = extract_icmt_comment(fp)
-            m = _AUDIOMOTH_ICMT_RE.match(comment)
-            if m:
-                try:
-                    ts = datetime.strptime(m.group(1), "%H:%M:%S %d/%m/%Y")
-                except ValueError:
-                    pass
+        comment = extract_icmt_comment(fp)
+        m = _AUDIOMOTH_ICMT_RE.match(comment)
+        src_tz = parse_utc_offset(m.group(2)) if m else timezone.utc
+        ts = parse_audiomoth_filename(fp, src_tz=src_tz)
+        if ts is None and m:
+            try:
+                ts = datetime.strptime(m.group(1), "%H:%M:%S %d/%m/%Y").replace(tzinfo=src_tz).astimezone(TIME_ZONE)
+            except ValueError:
+                pass
 
         rows.append({
             "file_name": os.path.basename(fp),
@@ -548,7 +566,7 @@ slider.value = DATA.meta.min_conf.toFixed(2);
 confVal.textContent = Number(slider.value).toFixed(2);
 
 document.getElementById("meta-line").textContent =
-  `${DATA.meta.span} · ${DATA.meta.total_files} recordings · Updated ${DATA.meta.generated}`;
+  `${DATA.meta.span} · ${DATA.meta.total_files} recordings · Times in ${DATA.meta.tz_label} · Updated ${DATA.meta.generated}`;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, ch => (
@@ -655,8 +673,8 @@ function render(openOverride = null) {
   const rates = DATA.effort_min.map((m, h) => m > 0 ? hourCounts[h] / (m / 60) : null);
   const maxRate = Math.max(0, ...rates.filter(r => r !== null));
   document.getElementById("hm-subtitle").textContent = spFilter
-    ? `${spFilter} — color = det/hr recorded · number = raw count`
-    : "All matching species — color = det/hr recorded · number = raw count";
+    ? `${spFilter} — color = det/hr recorded · number = raw count (${DATA.meta.tz_label})`
+    : `All matching species — color = det/hr recorded · number = raw count (${DATA.meta.tz_label})`;
 
   document.getElementById("hm-grid").innerHTML = rates.map((r, h) => {
     const mins = Math.round(DATA.effort_min[h]);
@@ -808,7 +826,16 @@ def main():
         det_start = float(row["start_time"])
         det_end = float(row["end_time"])
         ts = row["timestamp"]
-        when_str = ts.strftime("%b %d, %I:%M %p") if pd.notna(ts) else file_name
+        if pd.notna(ts):
+            local_ts = ts.astimezone(TIME_ZONE) if ts.tzinfo is not None else ts.replace(tzinfo=TIME_ZONE)
+            det_local_ts = local_ts + timedelta(seconds=det_start)
+            when_str = det_local_ts.strftime("%b %d, %I:%M:%S %p %Z")
+            local_stem = local_ts.strftime("%Y%m%d_%H%M%S")
+            title_when = local_ts.strftime("%b %d, %I:%M %p %Z")
+        else:
+            when_str = file_name
+            local_stem = sanitize_filename(os.path.splitext(file_name)[0])
+            title_when = file_name
 
         src_path = os.path.join(AUDIO_PATH, file_name)
         if not os.path.exists(src_path):
@@ -823,7 +850,7 @@ def main():
         is_low_freq = any(kw in sp_name.lower() for kw in _LOW_FREQ_KEYWORDS)
         f_max = SPEC_LOW_FREQ_MAX_HZ if is_low_freq else SPEC_FREQ_MAX_HZ
 
-        stem = f"{sanitize_filename(sp_name)}_{sanitize_filename(os.path.splitext(file_name)[0])}_{int(round(det_start))}s"
+        stem = f"{sanitize_filename(sp_name)}_{local_stem}_{int(round(det_start))}s"
         wav_rel = f"clips/{stem}.wav"
         png_rel = f"specs/{stem}.png"
 
@@ -832,7 +859,7 @@ def main():
             os.path.join(OUT_DIR, png_rel),
             clean_samples, sr, clip_start, det_start, det_end,
             SPEC_FREQ_MIN_HZ, f_max,
-            f"{sp_name} ({conf:.2f}) — {SPEC_FREQ_MIN_HZ}–{f_max} Hz, HP {HIGHPASS_HZ} Hz",
+            f"{sp_name} ({conf:.2f}) — {title_when} — {SPEC_FREQ_MIN_HZ}–{f_max} Hz, HP {HIGHPASS_HZ} Hz",
         )
         clips_by_sp.setdefault(sp_name, []).append({
             "conf": round(conf, 4),
@@ -858,15 +885,17 @@ def main():
 
     ts_min = eligible_df["timestamp"].min()
     ts_max = eligible_df["timestamp"].max()
+    tz_label = ts_max.tzname() if (pd.notna(ts_max) and ts_max.tzinfo is not None) else str(TIME_ZONE)
     span_str = f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}" if pd.notna(ts_min) else "Unknown dates"
     payload = {
         "meta": {
             "span": span_str,
+            "tz_label": tz_label,
             "total_files": int(len(eligible_df)),
             "total_hours": round(float(eligible_df["duration_sec"].sum() / 3600.0), 2),
             "min_conf": EXPORT_MIN_CONFIDENCE,
             "top_n": TOP_N_CLIPS_PER_SPECIES,
-            "generated": datetime.now().strftime("%b %d, %Y %I:%M %p"),
+            "generated": datetime.now(TIME_ZONE).strftime("%b %d, %Y %I:%M %p %Z"),
         },
         "effort_min": [round(x, 2) for x in effort_min],
         "detections": det_records,
