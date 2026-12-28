@@ -15,6 +15,8 @@ import os
 import re
 import shutil
 import struct
+import urllib.error
+import urllib.request
 import wave
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -24,6 +26,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from PIL import Image
 from scipy.signal import butter, resample_poly, sosfiltfilt, spectrogram as scipy_spectrogram
 
 
@@ -60,6 +63,22 @@ SPEC_DYNAMIC_RANGE_DB = 55
 SPEC_CMAP = "viridis"
 SPEC_DPI = 95
 
+# Japanese Woodblock collage illustrations (from Twarner491/AvianVisitors, CC BY-NC-SA 4.0)
+ENABLE_BIRD_COLLAGE = True
+ILLUSTRATIONS_CACHE_DIR = "./illustrations"
+AVIAN_BUNDLE_ID = "official-japanese-woodblock-us"
+AVIAN_CATALOG_URL = (
+    "https://raw.githubusercontent.com/Twarner491/AvianVisitors/"
+    "avian-visitors/avian/bundles/catalog-v1.json"
+)
+AVIAN_OBJECTS_BASE_URL = "https://avianvisitors.com/api/bundles/objects"
+AVIAN_VISITORS_BASE_URL = (
+    "https://raw.githubusercontent.com/Twarner491/AvianVisitors/"
+    "avian-visitors/avian/assets/illustrations"
+)
+BIRD_MAX_DIM_PX = 380
+BIRD_WEBP_QUALITY = 84
+
 _LOW_FREQ_KEYWORDS = ("owl", "dove", "pigeon", "loon", "bittern", "grouse", "rail", "turkey")
 _AUDIOMOTH_ICMT_RE = re.compile(
     r"Recorded at (\d{2}:\d{2}:\d{2} \d{2}/\d{2}/\d{4}) \(([^)]+)\) "
@@ -71,6 +90,122 @@ _AUDIOMOTH_ICMT_RE = re.compile(
 
 def sanitize_filename(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
+
+
+def slugify_sci(name):
+    return re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+
+
+def load_avian_bundle_index(bundle_id=AVIAN_BUNDLE_ID):
+    """Load & cache {sci_slug: object_sha256} for the perched pose from an official AvianVisitors bundle."""
+    os.makedirs(ILLUSTRATIONS_CACHE_DIR, exist_ok=True)
+    cache_path = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"_manifest_{bundle_id}.json")
+    manifest = None
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+        except Exception:
+            manifest = None
+
+    if manifest is None:
+        try:
+            req = urllib.request.Request(AVIAN_CATALOG_URL, headers={"User-Agent": "AudioMothDashboard/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                catalog = json.loads(resp.read().decode())
+            pack = next((p for p in catalog.get("packs", []) if p.get("id") == bundle_id), None)
+            if pack:
+                man_url = pack["manifest"]["url"]
+                req2 = urllib.request.Request(man_url, headers={"User-Agent": "AudioMothDashboard/1.0"})
+                with urllib.request.urlopen(req2, timeout=20) as resp2:
+                    manifest = json.loads(resp2.read().decode())
+                with open(cache_path, "w", encoding="utf-8") as f:
+                    json.dump(manifest, f)
+        except Exception as e:
+            print(f"    Note: could not load bundle manifest '{bundle_id}' ({e}); using repo fallback.")
+            return {}
+
+    index = {}
+    for sp in (manifest or {}).get("species", []):
+        sci = sp.get("scientific_name", "")
+        poses = sp.get("poses", [])
+        perched = next((p for p in poses if p.get("id") == "perched"), poses[0] if poses else None)
+        if sci and perched and perched.get("sha256"):
+            index[slugify_sci(sci)] = perched["sha256"]
+    return index
+
+
+def prepare_bird_illustration(sci_name, out_birds_dir, bundle_index=None):
+    """Fetch & optimize a Japanese Woodblock PNG from AvianVisitors into docs/birds/<slug>.webp."""
+    if not ENABLE_BIRD_COLLAGE or not sci_name:
+        return None
+
+    os.makedirs(ILLUSTRATIONS_CACHE_DIR, exist_ok=True)
+    os.makedirs(out_birds_dir, exist_ok=True)
+
+    raw_slug = slugify_sci(sci_name)
+    candidates = [raw_slug]
+    alias = SCIENTIFIC_NAME_ALIASES.get(sci_name.strip().lower())
+    if alias:
+        candidates.append(slugify_sci(alias))
+    # Also check reverse alias in case BirdNET updates name before AvianVisitors does
+    for old_n, new_n in SCIENTIFIC_NAME_ALIASES.items():
+        if new_n == sci_name.strip().lower():
+            candidates.append(slugify_sci(old_n))
+    candidates = list(dict.fromkeys(c for c in candidates if c))
+
+    chosen_slug = None
+    cached_png = None
+    for slug in candidates:
+        p = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}.png")
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            chosen_slug = slug
+            cached_png = p
+            break
+
+    if cached_png is None:
+        bundle_index = bundle_index or {}
+        for slug in candidates:
+            urls = []
+            if slug in bundle_index:
+                urls.append(f"{AVIAN_OBJECTS_BASE_URL}/{bundle_index[slug]}.png")
+            urls.append(f"{AVIAN_VISITORS_BASE_URL}/{slug}.png")
+            dst = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}.png")
+            for url in urls:
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "AudioMothDashboard/1.0"})
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        blob = resp.read()
+                    if blob:
+                        with open(dst, "wb") as f:
+                            f.write(blob)
+                        chosen_slug = slug
+                        cached_png = dst
+                        break
+                except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+                    continue
+            if cached_png is not None:
+                break
+
+    if cached_png is None:
+        return None
+
+    webp_name = f"{chosen_slug}.webp"
+    webp_path = os.path.join(out_birds_dir, webp_name)
+    if not os.path.exists(webp_path):
+        with Image.open(cached_png).convert("RGBA") as im:
+            bbox = im.getbbox()
+            if bbox:
+                pad = 4
+                left = max(0, bbox[0] - pad)
+                top = max(0, bbox[1] - pad)
+                right = min(im.width, bbox[2] + pad)
+                bottom = min(im.height, bbox[3] + pad)
+                im = im.crop((left, top, right, bottom))
+            im.thumbnail((BIRD_MAX_DIM_PX, BIRD_MAX_DIM_PX), Image.Resampling.LANCZOS)
+            im.save(webp_path, format="WEBP", quality=BIRD_WEBP_QUALITY, method=4)
+
+    return f"birds/{webp_name}"
 
 
 def parse_utc_offset(tz_label):
@@ -478,6 +613,89 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     font-size: 12px;
     margin-top: 24px;
   }
+  /* Japanese Woodblock Bird Collage */
+  .collage-controls { display: inline-flex; gap: 6px; align-items: center; }
+  .collage-controls button { padding: 4px 10px; font-size: 11.5px; }
+  .collage-controls button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .collage-canvas {
+    position: relative;
+    width: 100%;
+    min-height: 360px;
+    background:
+      radial-gradient(ellipse at 50% 45%, #fbf7ee 0%, #f3ecdc 70%, #e9e0cb 100%);
+    border: 1px solid #d5cab2;
+    box-shadow: inset 0 0 0 5px #f7f1e4, inset 0 0 0 6px rgba(122, 108, 84, 0.28);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .collage-bird {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    cursor: pointer;
+    transition: transform 0.18s ease, filter 0.18s ease, opacity 0.18s ease;
+    border: none;
+    background: none;
+    padding: 0;
+  }
+  .collage-bird img {
+    display: block;
+    width: 100%;
+    height: auto;
+    pointer-events: none;
+    filter: drop-shadow(0 3px 5px rgba(45, 38, 28, 0.18));
+  }
+  .collage-bird:hover {
+    z-index: 90 !important;
+    transform: translate(-50%, -50%) scale(1.13);
+    filter: drop-shadow(0 6px 10px rgba(45, 38, 28, 0.28));
+  }
+  .collage-bird.dimmed { opacity: 0.22; }
+  .collage-bird.selected { z-index: 95 !important; transform: translate(-50%, -50%) scale(1.15); }
+  .collage-tip {
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(28, 36, 30, 0.88);
+    color: #fff;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 100;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+  .collage-tip.show { opacity: 1; }
+  .collage-note { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+  .bird-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 10px;
+  }
+  .bird-tile {
+    background: #f8f3e8;
+    border: 1px solid #dfd6c2;
+    border-radius: 8px;
+    padding: 8px 6px 6px;
+    text-align: center;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  }
+  .bird-tile:hover { transform: translateY(-2px); border-color: var(--accent); background: #f1ebdc; }
+  .bird-tile.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(47, 111, 78, 0.28); }
+  .bird-tile img { height: 84px; width: auto; max-width: 100%; object-fit: contain; display: block; margin: 0 auto 4px; }
+  .bird-tile .t-name { font-size: 12px; font-weight: 700; line-height: 1.2; color: var(--text); }
+  .bird-tile .t-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .sp-thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    vertical-align: middle;
+    margin-right: 6px;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
+  }
   @media (max-width: 640px) {
     .bar-row { grid-template-columns: 120px 1fr 36px; }
     .sp-stats { float: none; display: block; margin-top: 2px; }
@@ -524,6 +742,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </section>
 
+  <section class="card" id="collage-section">
+    <h2>
+      <span>Detected Birds Collage <span class="hint" id="collage-hint">Japanese woodblock style &middot; click a bird to filter</span></span>
+      <span class="collage-controls">
+        <button id="view-collage" class="active" type="button">Collage</button>
+        <button id="view-gallery" type="button">Gallery</button>
+      </span>
+    </h2>
+    <div id="collage-wrap"></div>
+    <div class="collage-note" id="collage-note"></div>
+  </section>
+
   <section class="card">
     <h2>Detection Frequency <span class="hint">Click a bar to filter to that species</span></h2>
     <div class="bars" id="bar-chart"></div>
@@ -549,7 +779,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </section>
 
   <footer>
-    Detections generated locally with BirdNET-Analyzer &amp; AudioMoth. Clips are high-pass filtered (__HIGHPASS_HZ__ Hz) to reduce wind/traffic rumble.
+    Detections generated locally with BirdNET-Analyzer &amp; AudioMoth. Clips are high-pass filtered (__HIGHPASS_HZ__ Hz) to reduce wind/traffic rumble.<br>Bird illustrations: Japanese Woodblock set from <a href="https://github.com/Twarner491/AvianVisitors" target="_blank" rel="noopener" style="color:var(--accent-dark);">AvianVisitors</a> (CC BY-NC-SA 4.0).
   </footer>
 </div>
 
@@ -561,6 +791,93 @@ const confVal = document.getElementById("conf-val");
 const speciesSelect = document.getElementById("species-select");
 const searchInput = document.getElementById("search-input");
 const sortSelect = document.getElementById("sort-select");
+const viewCollageBtn = document.getElementById("view-collage");
+const viewGalleryBtn = document.getElementById("view-gallery");
+let collageView = "collage";
+
+function hashSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967295;
+}
+
+function renderCollage(allSpStatsAtConf, spFilter) {
+  const section = document.getElementById("collage-section");
+  const wrap = document.getElementById("collage-wrap");
+  const note = document.getElementById("collage-note");
+  const birds = DATA.birds || {};
+  const withArt = allSpStatsAtConf.filter(s => birds[s.sp]);
+  const missing = allSpStatsAtConf.filter(s => !birds[s.sp]).map(s => s.sp);
+  if (!Object.keys(birds).length) { section.style.display = "none"; return; }
+  section.style.display = "";
+  if (!withArt.length) {
+    wrap.innerHTML = `<div class="empty">No illustrated species match this confidence threshold.</div>`;
+    note.textContent = "";
+    return;
+  }
+  const maxCnt = Math.max(...withArt.map(s => s.count));
+  if (collageView === "gallery") {
+    wrap.innerHTML = `<div class="bird-gallery">` + withArt.map(s => {
+      const active = spFilter === s.sp ? " active" : "";
+      return `<div class="bird-tile${active}" data-sp="${esc(s.sp)}" title="Click to filter to ${esc(s.sp)}">
+        <img loading="lazy" src="${esc(birds[s.sp])}" alt="${esc(s.sp)}">
+        <div class="t-name">${esc(s.sp)}</div>
+        <div class="t-meta">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</div>
+      </div>`;
+    }).join("") + `</div>`;
+    wrap.querySelectorAll(".bird-tile").forEach(el => {
+      el.addEventListener("click", () => {
+        const name = el.dataset.sp;
+        speciesSelect.value = (speciesSelect.value === name) ? "" : name;
+        render();
+      });
+    });
+  } else {
+    // Deterministic organic grid-jitter layout so birds spread evenly across the washi canvas
+    const n = withArt.length;
+    const cols = Math.max(3, Math.ceil(Math.sqrt(n * 1.9)));
+    const rows = Math.ceil(n / cols);
+    const canvasH = Math.max(340, Math.min(620, rows * 118 + 60));
+    const ordered = [...withArt].sort((a, b) => hashSeed(a.sp) - hashSeed(b.sp));
+    const itemsHtml = ordered.map((s, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const jitterX = (hashSeed(s.sp + "x") - 0.5) * 0.42;
+      const jitterY = (hashSeed(s.sp + "y") - 0.5) * 0.36;
+      const xPct = 8 + ((c + 0.5 + jitterX) / cols) * 84;
+      const yPct = 11 + ((r + 0.5 + jitterY) / rows) * 78;
+      const weight = Math.sqrt(s.count / maxCnt);
+      const widthPx = Math.round(68 + weight * 64);
+      const flip = hashSeed(s.sp + "f") > 0.52 ? "scaleX(-1)" : "";
+      const cls = spFilter ? (spFilter === s.sp ? " selected" : " dimmed") : "";
+      const z = Math.round(10 + weight * 40);
+      return `<button type="button" class="collage-bird${cls}" data-sp="${esc(s.sp)}"
+        data-tip="${esc(s.sp)} · ${s.count} det(s) · max ${s.maxConf.toFixed(2)}"
+        style="left:${xPct.toFixed(1)}%;top:${yPct.toFixed(1)}%;width:${widthPx}px;z-index:${z}"
+        aria-label="${esc(s.sp)}">
+        <img loading="lazy" src="${esc(birds[s.sp])}" alt="${esc(s.sp)}" style="transform:${flip}">
+      </button>`;
+    }).join("");
+    wrap.innerHTML = `<div class="collage-canvas" style="height:${canvasH}px">${itemsHtml}<div class="collage-tip" id="collage-tip"></div></div>`;
+    const tip = document.getElementById("collage-tip");
+    wrap.querySelectorAll(".collage-bird").forEach(el => {
+      el.addEventListener("mouseenter", () => { tip.textContent = el.dataset.tip; tip.classList.add("show"); });
+      el.addEventListener("mouseleave", () => { tip.classList.remove("show"); });
+      el.addEventListener("click", () => {
+        const name = el.dataset.sp;
+        speciesSelect.value = (speciesSelect.value === name) ? "" : name;
+        render();
+      });
+    });
+  }
+  note.textContent = missing.length
+    ? `${withArt.length} of ${allSpStatsAtConf.length} detected species illustrated · Not yet in woodblock set: ${missing.join(", ")}`
+    : `All ${withArt.length} detected species illustrated · Size reflects detection count`;
+}
+
 
 slider.min = DATA.meta.min_conf.toFixed(2);
 slider.value = DATA.meta.min_conf.toFixed(2);
@@ -641,6 +958,18 @@ function render(openOverride = null) {
     <div class="stat"><div class="label">Recording Time</div><div class="value">${DATA.meta.total_hours.toFixed(1)} h</div><div class="sub">${DATA.meta.total_files} eligible WAVs</div></div>
     <div class="stat"><div class="label">Most Frequent</div><div class="value" style="font-size:16px;padding-top:4px">${topSp ? esc(topSp.sp) : "—"}</div><div class="sub">${topSp ? `${topSp.count} det(s), max ${topSp.maxConf.toFixed(2)}` : "none matching"}</div></div>
   `;
+
+  // Collage uses all species at minConf (highlighting active filter)
+  const allSpMap = {};
+  for (const d of DATA.detections) {
+    if (d.conf < minConf) continue;
+    if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) continue;
+    if (!allSpMap[d.sp]) allSpMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
+    allSpMap[d.sp].count += 1;
+    if (d.conf > allSpMap[d.sp].maxConf) allSpMap[d.sp].maxConf = d.conf;
+  }
+  const allSpAtConf = Object.values(allSpMap).sort((a, b) => b.count - a.count || b.maxConf - a.maxConf);
+  renderCollage(allSpAtConf, spFilter);
 
   // Bar chart
   const barEl = document.getElementById("bar-chart");
@@ -723,6 +1052,7 @@ function render(openOverride = null) {
     return `
       <details class="sp-card"${isOpen ? " open" : ""}>
         <summary>
+          ${DATA.birds && DATA.birds[s.sp] ? `<img class="sp-thumb" loading="lazy" src="${esc(DATA.birds[s.sp])}" alt="">` : ""}
           <span class="sp-name">${esc(s.sp)}</span>
           <span class="sp-sci">(${esc(s.sci)})</span>
           <span class="sp-stats">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</span>
@@ -737,6 +1067,18 @@ slider.addEventListener("input", () => render());
 speciesSelect.addEventListener("change", () => render());
 searchInput.addEventListener("input", () => render());
 sortSelect.addEventListener("change", () => render());
+viewCollageBtn.addEventListener("click", () => {
+  collageView = "collage";
+  viewCollageBtn.classList.add("active");
+  viewGalleryBtn.classList.remove("active");
+  render();
+});
+viewGalleryBtn.addEventListener("click", () => {
+  collageView = "gallery";
+  viewGalleryBtn.classList.add("active");
+  viewCollageBtn.classList.remove("active");
+  render();
+});
 document.getElementById("btn-expand").addEventListener("click", () => render(true));
 document.getElementById("btn-collapse").addEventListener("click", () => render(false));
 document.getElementById("btn-reset").addEventListener("click", () => {
@@ -831,7 +1173,8 @@ def main():
     # Clean & prepare docs/
     clips_dir = os.path.join(OUT_DIR, "clips")
     specs_dir = os.path.join(OUT_DIR, "specs")
-    for sub in (clips_dir, specs_dir):
+    birds_dir = os.path.join(OUT_DIR, "birds")
+    for sub in (clips_dir, specs_dir, birds_dir):
         if os.path.isdir(sub):
             shutil.rmtree(sub)
         os.makedirs(sub, exist_ok=True)
@@ -913,6 +1256,29 @@ def main():
     ts_max = eligible_df["timestamp"].max()
     tz_label = ts_max.tzname() if (pd.notna(ts_max) and ts_max.tzinfo is not None) else str(TIME_ZONE)
     span_str = f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}" if pd.notna(ts_min) else "Unknown dates"
+    birds_map = {}
+    if ENABLE_BIRD_COLLAGE:
+        print(f"3b/4 Fetching & optimizing illustrations ({AVIAN_BUNDLE_ID})...")
+        bundle_index = load_avian_bundle_index(AVIAN_BUNDLE_ID)
+        sp_sci_pairs = (
+            det_df[["common_name", "scientific_name"]]
+            .drop_duplicates("common_name")
+            .sort_values("common_name")
+        )
+        missing_art = []
+        for _, r in sp_sci_pairs.iterrows():
+            sp = r["common_name"]
+            sci = str(r.get("scientific_name", "") or "")
+            rel = prepare_bird_illustration(sci, birds_dir, bundle_index=bundle_index)
+            if rel:
+                birds_map[sp] = rel
+            else:
+                missing_art.append(sp)
+        print(f"    Illustrated {len(birds_map)}/{len(sp_sci_pairs)} species.")
+        if missing_art:
+            print(f"    Not in AvianVisitors repo ({len(missing_art)}): {', '.join(missing_art)}")
+
+
     payload = {
         "meta": {
             "span": span_str,
@@ -926,6 +1292,7 @@ def main():
         "effort_min": [round(x, 2) for x in effort_min],
         "detections": det_records,
         "clips": clips_by_sp,
+        "birds": birds_map,
     }
 
     print("4/4 Writing docs/index.html...")
