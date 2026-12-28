@@ -417,6 +417,7 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
     )
     ax.axvline(det_start, color="white", linestyle="--", linewidth=1.3, alpha=0.95, label="BirdNET window")
     ax.axvline(det_end, color="white", linestyle="--", linewidth=1.3, alpha=0.95)
+    ax.set_xlim(time_offset, time_offset + len(samples) / sr)
     ax.set_ylim(f_min, f_max)
     ax.set_ylabel("Freq (Hz)", fontsize=8.5)
     ax.set_xlabel("Time in Recording (s)", fontsize=8.5)
@@ -427,8 +428,24 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
     cb.ax.tick_params(labelsize=7.5)
     cb.set_label("dB/Hz", fontsize=8)
     fig.tight_layout(pad=0.55)
-    fig.savefig(out_path, format="png", dpi=SPEC_DPI, bbox_inches="tight")
+    fig.canvas.draw()
+    pad_in = 0.06
+    renderer = fig.canvas.get_renderer()
+    tight = fig.get_tightbbox(renderer)
+    full_x0, full_y0 = tight.x0 - pad_in, tight.y0 - pad_in
+    full_x1, full_y1 = tight.x1 + pad_in, tight.y1 + pad_in
+    full_w = max(1e-6, full_x1 - full_x0)
+    full_h = max(1e-6, full_y1 - full_y0)
+    ax_in = ax.get_window_extent(renderer).transformed(fig.dpi_scale_trans.inverted())
+    plot_box = {
+        "l": round(((ax_in.x0 - full_x0) / full_w) * 100.0, 2),
+        "r": round(((ax_in.x1 - full_x0) / full_w) * 100.0, 2),
+        "t": round(((full_y1 - ax_in.y1) / full_h) * 100.0, 2),
+        "b": round(((full_y1 - ax_in.y0) / full_h) * 100.0, 2),
+    }
+    fig.savefig(out_path, format="png", dpi=SPEC_DPI, bbox_inches="tight", pad_inches=pad_in)
     plt.close(fig)
+    return plot_box
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -661,6 +678,34 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     display: block;
     border-radius: 5px;
     border: 1px solid #e5e7eb;
+    user-select: none;
+  }
+  .spec-wrap {
+    position: relative;
+    cursor: crosshair;
+  }
+  .spec-playhead {
+    position: absolute;
+    width: 2px;
+    background: #ffffff;
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.9), 0 0 3px #ff5252;
+    pointer-events: none;
+    transform: translateX(-50%);
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+  .spec-playhead.active { opacity: 1; }
+  .spec-playhead::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff5252;
+    border: 1.5px solid #fff;
   }
   .empty {
     text-align: center;
@@ -1275,17 +1320,23 @@ function render(openOverride = null) {
       ? openOverride
       : (spStats.length === 1 || idx < 2);
     const clipHtml = clips.length
-      ? clips.map(c => `
-          <div class="clip-card">
+      ? clips.map(c => {
+          const box = c.box || { l: 8.5, r: 87.5, t: 11.0, b: 83.0 };
+          return `
+          <div class="clip-card" data-l="${box.l}" data-r="${box.r}" data-dur="${c.dur || 0}">
             <div class="clip-meta">
               <span class="badge">${c.conf.toFixed(2)}</span>
               <strong>${esc(c.when)}</strong>
               <span>${esc(c.file)} &middot; ${c.win_start.toFixed(1)}–${c.win_end.toFixed(1)}s</span>
               <audio controls preload="none" src="${esc(c.audio)}"></audio>
             </div>
-            <img loading="lazy" src="${esc(c.spec)}" alt="${esc(s.sp)} spectrogram">
+            <div class="spec-wrap" title="Click spectrogram to seek">
+              <img loading="lazy" src="${esc(c.spec)}" alt="${esc(s.sp)} spectrogram">
+              <div class="spec-playhead" style="left:${box.l}%;top:${box.t}%;height:${(box.b - box.t).toFixed(2)}%"></div>
+            </div>
           </div>
-        `).join("")
+        `;
+        }).join("")
       : `<div class="empty" style="padding:12px">No preview clips saved at ≥ ${minConf.toFixed(2)} (showing top ${DATA.meta.top_n} clips per species).</div>`;
 
     return `
@@ -1300,6 +1351,79 @@ function render(openOverride = null) {
       </details>
     `;
   }).join("");
+
+  wirePlayheads(listEl);
+}
+
+function wirePlayheads(container) {
+  const audios = Array.from(container.querySelectorAll(".clip-card audio"));
+  container.querySelectorAll(".clip-card").forEach(card => {
+    const audio = card.querySelector("audio");
+    const wrap = card.querySelector(".spec-wrap");
+    const head = card.querySelector(".spec-playhead");
+    if (!audio || !wrap || !head) return;
+
+    const l = parseFloat(card.dataset.l || "8.5");
+    const r = parseFloat(card.dataset.r || "87.5");
+    const fallbackDur = parseFloat(card.dataset.dur || "0");
+    let rafId = null;
+
+    function getDur() {
+      return (Number.isFinite(audio.duration) && audio.duration > 0) ? audio.duration : fallbackDur;
+    }
+
+    function updateHead(show) {
+      const dur = getDur();
+      if (!dur) return;
+      const frac = Math.max(0, Math.min(1, audio.currentTime / dur));
+      head.style.left = `${(l + frac * (r - l)).toFixed(3)}%`;
+      if (show !== undefined) head.classList.toggle("active", show);
+    }
+
+    function tick() {
+      if (audio.paused || audio.ended) {
+        rafId = null;
+        return;
+      }
+      updateHead(true);
+      rafId = requestAnimationFrame(tick);
+    }
+
+    audio.addEventListener("play", () => {
+      audios.forEach(other => { if (other !== audio && !other.paused) other.pause(); });
+      updateHead(true);
+      if (!rafId) rafId = requestAnimationFrame(tick);
+    });
+    audio.addEventListener("pause", () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      updateHead(audio.currentTime > 0 && !audio.ended);
+    });
+    audio.addEventListener("ended", () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      head.classList.remove("active");
+    });
+    audio.addEventListener("seeked", () => updateHead(true));
+    audio.addEventListener("timeupdate", () => { if (!rafId) updateHead(audio.currentTime > 0); });
+
+    wrap.addEventListener("click", ev => {
+      const rect = wrap.getBoundingClientRect();
+      const xPct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      const frac = Math.max(0, Math.min(1, (xPct - l) / Math.max(1, r - l)));
+      const applySeek = () => {
+        const dur = getDur();
+        if (!dur) return;
+        audio.currentTime = frac * dur;
+        updateHead(true);
+        if (audio.paused) audio.play().catch(() => {});
+      };
+      if (audio.readyState >= 1) {
+        applySeek();
+      } else {
+        audio.addEventListener("loadedmetadata", applySeek, { once: true });
+        audio.load();
+      }
+    });
+  });
 }
 
 slider.addEventListener("input", () => render());
@@ -1463,7 +1587,7 @@ def main():
         png_rel = f"specs/{stem}.png"
 
         save_compact_wav(os.path.join(OUT_DIR, wav_rel), clean_samples, sr)
-        save_spectrogram_png(
+        plot_box = save_spectrogram_png(
             os.path.join(OUT_DIR, png_rel),
             clean_samples, sr, clip_start, det_start, det_end,
             SPEC_FREQ_MIN_HZ, f_max,
@@ -1475,6 +1599,8 @@ def main():
             "when": when_str,
             "win_start": round(det_start, 2),
             "win_end": round(det_end, 2),
+            "dur": round(len(clean_samples) / sr, 3),
+            "box": plot_box,
             "audio": wav_rel,
             "spec": png_rel,
         })
