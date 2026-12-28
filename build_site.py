@@ -12,6 +12,7 @@ are written to docs/. Raw recordings in ./recordings/ are never copied.
 import base64
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -34,6 +35,7 @@ from scipy.signal import butter, resample_poly, sosfiltfilt, spectrogram as scip
 # --- SITE CONFIGURATION ----------------------------------------------------------------------
 SITE_TITLE = "AudioMoth Dashboard"
 SITE_LOCATION_LABEL = "Albuquerque, NM"  # Keep general (no exact GPS coords on public Pages)
+SITE_APPROX_COORDS = (35.1, -106.7)      # Rounded to ~0.1 deg for accurate sunrise/sunset (<1 min)
 SITE_SUBTITLE = "Passive acoustic monitoring powered by BirdNET-Analyzer"
 TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuquerque, NM)
 
@@ -139,6 +141,49 @@ def sanitize_filename(name):
 
 def slugify_sci(name):
     return re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+
+
+def compute_solar_times_local(day_date, lat, lon, tz):
+    """Compute local [civil_dawn, sunrise, sunset, civil_dusk] in fractional hours (0-24).
+
+    Uses NOAA solar equations + the date's exact local UTC offset (handles MST/MDT automatically).
+    """
+    n = day_date.timetuple().tm_yday
+    gamma = 2.0 * math.pi / 365.0 * (n - 1)
+    eqtime = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.001480 * math.sin(3.0 * gamma)
+    )
+    lat_rad = math.radians(lat)
+    noon_dt = datetime(day_date.year, day_date.month, day_date.day, 12, 0, tzinfo=tz)
+    tz_offset_min = (noon_dt.utcoffset() or timedelta(0)).total_seconds() / 60.0
+
+    def _event_pair(zenith_deg):
+        cos_ha = (
+            math.cos(math.radians(zenith_deg)) / (math.cos(lat_rad) * math.cos(decl))
+            - math.tan(lat_rad) * math.tan(decl)
+        )
+        cos_ha = max(-1.0, min(1.0, cos_ha))
+        ha_deg = math.degrees(math.acos(cos_ha))
+        rise_min = 720.0 - 4.0 * (lon + ha_deg) - eqtime + tz_offset_min
+        set_min = 720.0 - 4.0 * (lon - ha_deg) - eqtime + tz_offset_min
+        return round(max(0.0, min(24.0, rise_min / 60.0)), 3), round(max(0.0, min(24.0, set_min / 60.0)), 3)
+
+    dawn, dusk = _event_pair(96.0)        # Civil twilight (-6 deg)
+    sunrise, sunset = _event_pair(90.833) # Standard refraction sunrise/sunset
+    return [dawn, sunrise, sunset, dusk]
 
 
 def load_avian_bundle_index(bundle_id=AVIAN_BUNDLE_ID):
@@ -623,6 +668,28 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     margin-top: 8px;
     flex-wrap: wrap;
   }
+  .hm-daylight {
+    position: relative;
+    height: 12px;
+    min-width: 720px;
+    border-radius: 6px;
+    background: #2f3e52;
+    overflow: hidden;
+    margin-bottom: 5px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+  }
+  .hm-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+  }
+  .hm-band.twilight { background: #e6a856; }
+  .hm-band.day { background: #f3e4a4; }
+  .hm-sun-note {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 5px;
+  }
   .hm-swatch {
     width: 14px; height: 14px; border-radius: 3px; display: inline-block; vertical-align: middle; margin-right: 4px;
     border: 1px solid rgba(0, 0, 0, 0.08);
@@ -843,6 +910,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="btn-row">
         <button id="btn-expand">Expand all</button>
         <button id="btn-collapse">Collapse all</button>
+        <button id="btn-share" type="button" title="Copy shareable link with current filters">Copy link</button>
         <button id="btn-reset" class="primary">Reset</button>
       </div>
     </div>
@@ -868,14 +936,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <section class="card">
     <h2>Hourly Call Rate <span class="hint" id="hm-subtitle">Color = detections per recorded hour &middot; Number = raw count</span></h2>
     <div class="hm-scroll">
+      <div class="hm-daylight" id="hm-daylight"></div>
       <div class="hm-grid" id="hm-grid"></div>
       <div class="hm-grid" id="hm-labels"></div>
     </div>
+    <div class="hm-sun-note" id="hm-sun-note"></div>
     <div class="hm-legend">
       <span><span class="hm-swatch" style="background:var(--unrec)"></span>No recordings</span>
       <span><span class="hm-swatch" style="background:#f3f7f2"></span>Recorded, 0 detections</span>
       <span><span class="hm-swatch" style="background:#74b49b"></span>Moderate rate</span>
       <span><span class="hm-swatch" style="background:#1c4d3a"></span>Peak rate</span>
+      <span><span class="hm-swatch" style="background:#2f3e52"></span>Night</span>
+      <span><span class="hm-swatch" style="background:#e6a856"></span>Twilight / seasonal shift</span>
+      <span><span class="hm-swatch" style="background:#f3e4a4"></span>Daylight</span>
     </div>
   </section>
 
@@ -1306,6 +1379,8 @@ function render(openOverride = null) {
     return `<div class="hm-hour">${hh}${m > 0 ? `<span class="min">${Math.round(m)}m</span>` : ""}</div>`;
   }).join("");
 
+  renderSolarBar();
+
   // Species cards
   const listEl = document.getElementById("species-list");
   document.getElementById("sp-summary").textContent = `${spStats.length} species shown`;
@@ -1353,6 +1428,89 @@ function render(openOverride = null) {
   }).join("");
 
   wirePlayheads(listEl);
+  syncHashState();
+}
+
+function syncHashState() {
+  const params = new URLSearchParams();
+  const minConf = parseFloat(slider.value);
+  if (Math.abs(minConf - DATA.meta.min_conf) >= 0.005) params.set("conf", minConf.toFixed(2));
+  if (speciesSelect.value) params.set("species", speciesSelect.value);
+  if (searchInput.value.trim()) params.set("q", searchInput.value.trim());
+  if (sortSelect.value && sortSelect.value !== "count") params.set("sort", sortSelect.value);
+  if (collageView !== "collage") params.set("view", collageView);
+  const str = params.toString();
+  const nextHash = str ? `#${str}` : "";
+  if (window.location.hash !== nextHash) {
+    history.replaceState(null, "", nextHash || (window.location.pathname + window.location.search));
+  }
+}
+
+function applyHashState() {
+  const raw = window.location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(raw);
+  const conf = parseFloat(params.get("conf"));
+  if (Number.isFinite(conf)) {
+    const clamped = Math.max(DATA.meta.min_conf, Math.min(0.98, conf));
+    slider.value = clamped.toFixed(2);
+  } else {
+    slider.value = DATA.meta.min_conf.toFixed(2);
+  }
+  populateSpeciesSelect(parseFloat(slider.value));
+  const sp = params.get("species") || "";
+  speciesSelect.value = Array.from(speciesSelect.options).some(o => o.value === sp) ? sp : "";
+  searchInput.value = params.get("q") || "";
+  const sort = params.get("sort");
+  sortSelect.value = ["count", "max_conf", "alpha"].includes(sort) ? sort : "count";
+  const view = params.get("view");
+  collageView = view === "gallery" ? "gallery" : "collage";
+  viewCollageBtn.classList.toggle("active", collageView === "collage");
+  viewGalleryBtn.classList.toggle("active", collageView === "gallery");
+}
+
+function fmtHour(h) {
+  const totalMin = Math.round(h * 60);
+  const hh24 = Math.floor(totalMin / 60) % 24;
+  const mm = totalMin % 60;
+  const ampm = hh24 >= 12 ? "PM" : "AM";
+  const hh12 = hh24 % 12 || 12;
+  return `${hh12}:${String(mm).padStart(2, "0")} ${ampm}`;
+}
+
+function renderSolarBar() {
+  const bar = document.getElementById("hm-daylight");
+  const note = document.getElementById("hm-sun-note");
+  const sunMap = DATA.sun_by_date || {};
+  const vals = Object.values(sunMap);
+  if (!vals.length) {
+    bar.style.display = "none";
+    note.textContent = "";
+    return;
+  }
+  bar.style.display = "";
+  const minDawn = Math.min(...vals.map(v => v[0]));
+  const minRise = Math.min(...vals.map(v => v[1]));
+  const maxRise = Math.max(...vals.map(v => v[1]));
+  const minSet = Math.min(...vals.map(v => v[2]));
+  const maxSet = Math.max(...vals.map(v => v[2]));
+  const maxDusk = Math.max(...vals.map(v => v[3]));
+
+  const pct = h => (Math.max(0, Math.min(24, h)) / 24) * 100;
+  const bands = [];
+  // Morning twilight + seasonal sunrise shift
+  bands.push(`<div class="hm-band twilight" style="left:${pct(minDawn).toFixed(2)}%;width:${Math.max(0, pct(maxRise) - pct(minDawn)).toFixed(2)}%" title="Dawn / sunrise: ${fmtHour(minDawn)} – ${fmtHour(maxRise)}"></div>`);
+  // Evening seasonal sunset shift + twilight
+  bands.push(`<div class="hm-band twilight" style="left:${pct(minSet).toFixed(2)}%;width:${Math.max(0, pct(maxDusk) - pct(minSet)).toFixed(2)}%" title="Sunset / dusk: ${fmtHour(minSet)} – ${fmtHour(maxDusk)}"></div>`);
+  // Core always-daylight span
+  if (minSet > maxRise) {
+    bands.push(`<div class="hm-band day" style="left:${pct(maxRise).toFixed(2)}%;width:${(pct(minSet) - pct(maxRise)).toFixed(2)}%" title="Daylight: ${fmtHour(maxRise)} – ${fmtHour(minSet)}"></div>`);
+  }
+  bar.innerHTML = bands.join("");
+
+  const multiSeason = (maxRise - minRise) > 0.17 || (maxSet - minSet) > 0.17;
+  note.textContent = multiSeason
+    ? `Solar span across recording dates (${DATA.meta.tz_label}): Sunrise ${fmtHour(minRise)}–${fmtHour(maxRise)} · Sunset ${fmtHour(minSet)}–${fmtHour(maxSet)}`
+    : `Solar times (${DATA.meta.tz_label}): Dawn ${fmtHour(minDawn)} · Sunrise ${fmtHour(minRise)} · Sunset ${fmtHour(maxSet)} · Dusk ${fmtHour(maxDusk)}`;
 }
 
 function wirePlayheads(container) {
@@ -1444,14 +1602,34 @@ viewGalleryBtn.addEventListener("click", () => {
 });
 document.getElementById("btn-expand").addEventListener("click", () => render(true));
 document.getElementById("btn-collapse").addEventListener("click", () => render(false));
+document.getElementById("btn-share").addEventListener("click", async ev => {
+  syncHashState();
+  const btn = ev.currentTarget;
+  const orig = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(window.location.href);
+    btn.textContent = "Copied!";
+  } catch {
+    window.prompt("Copy link:", window.location.href);
+  }
+  setTimeout(() => { btn.textContent = orig; }, 1400);
+});
 document.getElementById("btn-reset").addEventListener("click", () => {
   slider.value = DATA.meta.min_conf.toFixed(2);
   speciesSelect.value = "";
   searchInput.value = "";
   sortSelect.value = "count";
+  collageView = "collage";
+  viewCollageBtn.classList.add("active");
+  viewGalleryBtn.classList.remove("active");
+  render();
+});
+window.addEventListener("hashchange", () => {
+  applyHashState();
   render();
 });
 
+applyHashState();
 render();
 </script>
 </body>
@@ -1621,6 +1799,12 @@ def main():
     ts_max = eligible_df["timestamp"].max()
     tz_label = ts_max.tzname() if (pd.notna(ts_max) and ts_max.tzinfo is not None) else str(TIME_ZONE)
     span_str = f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}" if pd.notna(ts_min) else "Unknown dates"
+    sun_by_date = {}
+    if SITE_APPROX_COORDS:
+        s_lat, s_lon = SITE_APPROX_COORDS
+        rec_dates = sorted({ts.date() for ts in eligible_df["timestamp"].dropna()})
+        for d in rec_dates:
+            sun_by_date[d.isoformat()] = compute_solar_times_local(d, s_lat, s_lon, TIME_ZONE)
     birds_map = {}
     if ENABLE_BIRD_COLLAGE:
         print(f"3b/4 Fetching & optimizing illustrations ({AVIAN_BUNDLE_ID})...")
@@ -1656,6 +1840,7 @@ def main():
             "generated": datetime.now(TIME_ZONE).strftime("%b %d, %Y %I:%M %p %Z"),
         },
         "effort_min": [round(x, 2) for x in effort_min],
+        "sun_by_date": sun_by_date,
         "detections": det_records,
         "clips": clips_by_sp,
         "birds": birds_map,
