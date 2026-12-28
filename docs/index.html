@@ -685,6 +685,86 @@ function renderCollage(allSpStatsAtConf, spFilter) {
     : `All ${withArt.length} detected species illustrated · Center-out spiral packing scaled by adult body mass`;
 }
 
+slider.min = DATA.meta.min_conf.toFixed(2);
+slider.value = DATA.meta.min_conf.toFixed(2);
+confVal.textContent = Number(slider.value).toFixed(2);
+
+document.getElementById("meta-line").textContent =
+  `${DATA.meta.span} · ${DATA.meta.total_files} recordings · Times in ${DATA.meta.tz_label} · Updated ${DATA.meta.generated}`;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, ch => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]
+  ));
+}
+
+function rateColor(rate, maxRate) {
+  if (!maxRate || rate <= 0) return "#f3f7f2";
+  const t = Math.min(1, rate / maxRate);
+  // Soft mint (#d7efe3) -> deep forest (#1c4d3a)
+  const r = Math.round(215 + (28 - 215) * t);
+  const g = Math.round(239 + (77 - 239) * t);
+  const b = Math.round(227 + (58 - 227) * t);
+  return `rgb(${r},${g},${b})`;
+}
+
+function getFilteredDetections(minConf, spFilter, query) {
+  return DATA.detections.filter(d => {
+    if (d.conf < minConf) return false;
+    if (spFilter && d.sp !== spFilter) return false;
+    if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) return false;
+    return true;
+  });
+}
+
+function populateSpeciesSelect(minConf) {
+  const current = speciesSelect.value;
+  const counts = {};
+  for (const d of DATA.detections) {
+    if (d.conf >= minConf) counts[d.sp] = (counts[d.sp] || 0) + 1;
+  }
+  const names = Object.keys(counts).sort();
+  speciesSelect.innerHTML = `<option value="">All species (${names.length})</option>` +
+    names.map(n => `<option value="${esc(n)}">${esc(n)} (${counts[n]})</option>`).join("");
+  if (names.includes(current)) speciesSelect.value = current;
+}
+
+function render(openOverride = null) {
+  const minConf = parseFloat(slider.value);
+  confVal.textContent = minConf.toFixed(2);
+  populateSpeciesSelect(minConf);
+
+  const spFilter = speciesSelect.value;
+  const query = searchInput.value.trim().toLowerCase();
+  const sortBy = sortSelect.value;
+
+  const dets = getFilteredDetections(minConf, spFilter, query);
+
+  // Aggregate species stats
+  const spMap = {};
+  for (const d of dets) {
+    if (!spMap[d.sp]) {
+      spMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
+    }
+    spMap[d.sp].count += 1;
+    if (d.conf > spMap[d.sp].maxConf) spMap[d.sp].maxConf = d.conf;
+  }
+  const spStats = Object.values(spMap);
+  spStats.sort((a, b) => {
+    if (sortBy === "max_conf") return b.maxConf - a.maxConf || b.count - a.count;
+    if (sortBy === "alpha") return a.sp.localeCompare(b.sp);
+    return b.count - a.count || b.maxConf - a.maxConf;
+  });
+
+  // Top stats
+  const topSp = spStats.length ? spStats.reduce((a, b) => b.count > a.count ? b : a) : null;
+  document.getElementById("stats-grid").innerHTML = `
+    <div class="stat"><div class="label">Species</div><div class="value">${spStats.length}</div><div class="sub">at conf ≥ ${minConf.toFixed(2)}</div></div>
+    <div class="stat"><div class="label">Detections</div><div class="value">${dets.length}</div><div class="sub">${spFilter ? esc(spFilter) : "across all hours"}</div></div>
+    <div class="stat"><div class="label">Recording Time</div><div class="value">${DATA.meta.total_hours.toFixed(1)} h</div><div class="sub">${DATA.meta.total_files} eligible WAVs</div></div>
+    <div class="stat"><div class="label">Most Frequent</div><div class="value" style="font-size:16px;padding-top:4px">${topSp ? esc(topSp.sp) : "—"}</div><div class="sub">${topSp ? `${topSp.count} det(s), max ${topSp.maxConf.toFixed(2)}` : "none matching"}</div></div>
+  `;
+
   // Collage uses all species at minConf (highlighting active filter)
   const allSpMap = {};
   for (const d of DATA.detections) {
