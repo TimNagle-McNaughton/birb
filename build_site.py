@@ -9,6 +9,7 @@ Only lightweight outputs (docs/index.html, docs/specs/*.png, docs/clips/*.wav)
 are written to docs/. Raw recordings in ./recordings/ are never copied.
 """
 
+import base64
 import glob
 import json
 import os
@@ -78,6 +79,50 @@ AVIAN_VISITORS_BASE_URL = (
 )
 BIRD_MAX_DIM_PX = 380
 BIRD_WEBP_QUALITY = 84
+MASK_GRID_WIDTH = 32   # Downsampled alpha-mask width for fast JS spiral packing
+
+# Approximate adult mean body mass (grams) for proportional collage sizing
+BIRD_MASS_G = {
+    "Trumpeter Swan": 11500.0,
+    "Tundra Swan": 6500.0,
+    "Canada Goose": 4000.0,
+    "Great Horned Owl": 1400.0,
+    "Mallard": 1100.0,
+    "American Coot": 650.0,
+    "American Crow": 450.0,
+    "Rock Pigeon": 350.0,
+    "Greater Roadrunner": 300.0,
+    "Eurasian Collared-Dove": 200.0,
+    "Western Screech-Owl": 175.0,
+    "Eastern Screech-Owl": 165.0,
+    "White-winged Dove": 150.0,
+    "Northern Flicker": 130.0,
+    "Mourning Dove": 120.0,
+    "European Starling": 82.0,
+    "Bendire's Thrasher": 62.0,
+    "Common Nighthawk": 62.0,
+    "Evening Grosbeak": 60.0,
+    "Flammulated Owl": 56.0,
+    "Black-billed Cuckoo": 52.0,
+    "Cedar Waxwing": 32.0,
+    "Ladder-backed Woodpecker": 32.0,
+    "Common Ground Dove": 30.0,
+    "Downy Woodpecker": 27.0,
+    "Western Bluebird": 27.0,
+    "Lapland Longspur": 26.0,
+    "Phainopepla": 24.0,
+    "Say's Phoebe": 21.0,
+    "House Finch": 21.0,
+    "Savannah Sparrow": 20.0,
+    "Dark-eyed Junco": 19.0,
+    "Blackpoll Warbler": 12.0,
+    "Canyon Wren": 11.0,
+    "Lesser Goldfinch": 9.5,
+    "Bushtit": 5.3,
+    "Anna's Hummingbird": 4.3,
+    "Rufous Hummingbird": 3.4,
+}
+DEFAULT_BIRD_MASS_G = 45.0
 
 _LOW_FREQ_KEYWORDS = ("owl", "dove", "pigeon", "loon", "bittern", "grouse", "rail", "turkey")
 _AUDIOMOTH_ICMT_RE = re.compile(
@@ -192,20 +237,36 @@ def prepare_bird_illustration(sci_name, out_birds_dir, bundle_index=None):
 
     webp_name = f"{chosen_slug}.webp"
     webp_path = os.path.join(out_birds_dir, webp_name)
-    if not os.path.exists(webp_path):
-        with Image.open(cached_png).convert("RGBA") as im:
-            bbox = im.getbbox()
-            if bbox:
-                pad = 4
-                left = max(0, bbox[0] - pad)
-                top = max(0, bbox[1] - pad)
-                right = min(im.width, bbox[2] + pad)
-                bottom = min(im.height, bbox[3] + pad)
-                im = im.crop((left, top, right, bottom))
-            im.thumbnail((BIRD_MAX_DIM_PX, BIRD_MAX_DIM_PX), Image.Resampling.LANCZOS)
+    with Image.open(cached_png).convert("RGBA") as im:
+        bbox = im.getbbox()
+        if bbox:
+            pad = 4
+            left = max(0, bbox[0] - pad)
+            top = max(0, bbox[1] - pad)
+            right = min(im.width, bbox[2] + pad)
+            bottom = min(im.height, bbox[3] + pad)
+            im = im.crop((left, top, right, bottom))
+        im.thumbnail((BIRD_MAX_DIM_PX, BIRD_MAX_DIM_PX), Image.Resampling.LANCZOS)
+        if not os.path.exists(webp_path):
             im.save(webp_path, format="WEBP", quality=BIRD_WEBP_QUALITY, method=4)
+        w, h = im.size
+        aspect = round(h / max(w, 1), 4)
+        mw = MASK_GRID_WIDTH
+        mh = max(8, int(round(mw * aspect)))
+        alpha_small = np.array(
+            im.split()[3].resize((mw, mh), Image.Resampling.BILINEAR)
+        )
+        bits = (alpha_small > 40).astype(np.uint8).flatten()
+        packed = np.packbits(bits).tobytes()
+        mask_b64 = base64.b64encode(packed).decode("ascii")
 
-    return f"birds/{webp_name}"
+    return {
+        "src": f"birds/{webp_name}",
+        "aspect": aspect,
+        "mw": mw,
+        "mh": mh,
+        "mask": mask_b64,
+    }
 
 
 def parse_utc_offset(tz_label):
@@ -744,7 +805,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   <section class="card" id="collage-section">
     <h2>
-      <span>Detected Birds Collage <span class="hint" id="collage-hint">Japanese woodblock style &middot; click a bird to filter</span></span>
+      <span>Detected Birds Collage <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
       <span class="collage-controls">
         <button id="view-collage" class="active" type="button">Collage</button>
         <button id="view-gallery" type="button">Gallery</button>
@@ -804,12 +865,198 @@ function hashSeed(str) {
   return (h >>> 0) / 4294967295;
 }
 
+function birdSrc(meta) {
+  return typeof meta === "string" ? meta : meta.src;
+}
+
+function formatMass(g) {
+  if (!g) return "";
+  return g >= 1000 ? `${(g / 1000).toFixed(1)} kg` : `${g >= 20 ? Math.round(g) : g.toFixed(1)} g`;
+}
+
+function decodeMask(meta) {
+  const raw = atob(meta.mask);
+  const mw = meta.mw, mh = meta.mh;
+  const total = mw * mh;
+  const out = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    out[i] = (raw.charCodeAt(i >> 3) >> (7 - (i & 7))) & 1;
+  }
+  return out;
+}
+
+function sampleMask(mask, mw, mh, gx, gy, gw, gh, flipped) {
+  const out = [];
+  for (let r = 0; r < gh; r++) {
+    const sy = Math.min(mh - 1, Math.floor((r + 0.5) * mh / gh));
+    for (let c = 0; c < gw; c++) {
+      let sx = Math.min(mw - 1, Math.floor((c + 0.5) * mw / gw));
+      if (flipped) sx = mw - 1 - sx;
+      if (mask[sy * mw + sx]) out.push([gx + c, gy + r]);
+    }
+  }
+  return out;
+}
+
+function packSpiralCollage(items, canvasW, canvasH) {
+  // Occupancy grid (2px-ish resolution for fast exact alpha-mask packing)
+  const cellPx = Math.max(3, Math.round(canvasW / 240));
+  const occW = Math.ceil(canvasW / cellPx);
+  const occH = Math.ceil(canvasH / cellPx);
+  const occ = new Uint8Array(occW * occH);
+
+  // Perceptual area budget from real body mass (largest birds centered, smallest spiraling out)
+  const areaBudget = canvasW * canvasH * 0.44;
+  const scores = items.map(s => Math.pow(Math.max(1.0, s.meta.mass_g || 45), 0.34));
+  const scoreSum = scores.reduce((a, b) => a + b, 0) || 1;
+
+  // Sort strictly descending by body mass so largest birds occupy center of mass
+  const sorted = items.map((s, i) => ({ s, score: scores[i] }))
+    .sort((a, b) => (b.s.meta.mass_g || 45) - (a.s.meta.mass_g || 45));
+
+  const cx = Math.floor(occW / 2);
+  const cy = Math.floor(occH / 2);
+  const placed = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const { s, score } = sorted[i];
+    const aspect = s.meta.aspect || 1.0;
+    const targetAreaPx = Math.max(1450, (areaBudget * score) / scoreSum);
+    let wPx = Math.sqrt(targetAreaPx / Math.max(0.35, aspect));
+    wPx = Math.max(42, Math.min(canvasW * 0.32, wPx));
+    let hPx = wPx * aspect;
+    if (hPx > canvasH * 0.56) {
+      const k = (canvasH * 0.56) / hPx;
+      hPx *= k;
+      wPx *= k;
+    }
+
+    const gw = Math.max(6, Math.round(wPx / cellPx));
+    const gh = Math.max(6, Math.round(hPx / cellPx));
+    const flipped = hashSeed(s.sp + "f") > 0.55;
+    const rawMask = s.meta.mask ? decodeMask(s.meta) : null;
+
+    // Precompute local mask offsets for fast collision checks
+    const localPts = [];
+    if (rawMask) {
+      for (let r = 0; r < gh; r++) {
+        const sy = Math.min(s.meta.mh - 1, Math.floor((r + 0.5) * s.meta.mh / gh));
+        for (let c = 0; c < gw; c++) {
+          let sx = Math.min(s.meta.mw - 1, Math.floor((c + 0.5) * s.meta.mw / gw));
+          if (flipped) sx = s.meta.mw - 1 - sx;
+          if (rawMask[sy * s.meta.mw + sx]) localPts.push([c, r]);
+        }
+      }
+    }
+
+    const pad = 1;
+    let bestX = cx - Math.floor(gw / 2);
+    let bestY = cy - Math.floor(gh / 2);
+    let found = false;
+
+    const maxSteps = 2200;
+    const startAngle = hashSeed(s.sp + "a") * Math.PI * 2;
+    const rxBias = 1.65; // Horizontally-biased cluster for wide landscape canvas
+
+    for (let step = 0; step < maxSteps; step++) {
+      const theta = startAngle + step * 0.28;
+      const rad = i === 0 ? 0 : step * 0.085;
+      const tx = Math.round(cx + Math.cos(theta) * rad * rxBias - gw / 2);
+      const ty = Math.round(cy + Math.sin(theta) * rad - gh / 2);
+      if (tx < 1 || ty < 1 || tx + gw >= occW - 1 || ty + gh >= occH - 1) continue;
+
+      let collides = false;
+      if (localPts.length) {
+        for (let p = 0; p < localPts.length; p++) {
+          const px = tx + localPts[p][0];
+          const py = ty + localPts[p][1];
+          if (occ[py * occW + px]) { collides = true; break; }
+        }
+      } else {
+        for (let r = 0; r < gh && !collides; r++) {
+          for (let c = 0; c < gw; c++) {
+            if (occ[(ty + r) * occW + (tx + c)]) { collides = true; break; }
+          }
+        }
+      }
+      if (!collides) {
+        bestX = tx;
+        bestY = ty;
+        found = true;
+        break;
+      }
+    }
+
+    // Stamp placed bird silhouette (+1 cell breathing gap) into occupancy grid
+    if (localPts.length) {
+      for (let p = 0; p < localPts.length; p++) {
+        const px = bestX + localPts[p][0];
+        const py = bestY + localPts[p][1];
+        for (let dy = -pad; dy <= pad; dy++) {
+          const ny = py + dy;
+          if (ny < 0 || ny >= occH) continue;
+          for (let dx = -pad; dx <= pad; dx++) {
+            const nx = px + dx;
+            if (nx >= 0 && nx < occW) occ[ny * occW + nx] = 1;
+          }
+        }
+      }
+    } else {
+      for (let r = -pad; r < gh + pad; r++) {
+        const ny = bestY + r;
+        if (ny < 0 || ny >= occH) continue;
+        for (let c = -pad; c < gw + pad; c++) {
+          const nx = bestX + c;
+          if (nx >= 0 && nx < occW) occ[ny * occW + nx] = 1;
+        }
+      }
+    }
+
+    placed.push({
+      s,
+      x: (bestX + gw / 2) * cellPx,
+      y: (bestY + gh / 2) * cellPx,
+      w: gw * cellPx,
+      h: gh * cellPx,
+      flipped,
+      z: 100 - i,
+      found,
+    });
+  }
+
+  // Re-center the resulting cluster inside the canvas
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const b of placed) {
+    minX = Math.min(minX, b.x - b.w / 2);
+    maxX = Math.max(maxX, b.x + b.w / 2);
+    minY = Math.min(minY, b.y - b.h / 2);
+    maxY = Math.max(maxY, b.y + b.h / 2);
+  }
+  const cw = maxX - minX, ch = maxY - minY;
+  const padPx = 22;
+  const fitScale = Math.min(
+    1.18,
+    (canvasW - padPx * 2) / Math.max(1, cw),
+    (canvasH - padPx * 2) / Math.max(1, ch)
+  );
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  return placed.map(b => ({
+    ...b,
+    xPct: ((canvasW / 2 + (b.x - midX) * fitScale) / canvasW) * 100,
+    yPct: ((canvasH / 2 + (b.y - midY) * fitScale) / canvasH) * 100,
+    wPct: ((b.w * fitScale) / canvasW) * 100,
+  }));
+}
+
 function renderCollage(allSpStatsAtConf, spFilter) {
   const section = document.getElementById("collage-section");
   const wrap = document.getElementById("collage-wrap");
   const note = document.getElementById("collage-note");
   const birds = DATA.birds || {};
-  const withArt = allSpStatsAtConf.filter(s => birds[s.sp]);
+  const withArt = allSpStatsAtConf
+    .filter(s => birds[s.sp])
+    .map(s => ({ ...s, meta: typeof birds[s.sp] === "string" ? { src: birds[s.sp], mass_g: 45, aspect: 1 } : birds[s.sp] }));
   const missing = allSpStatsAtConf.filter(s => !birds[s.sp]).map(s => s.sp);
   if (!Object.keys(birds).length) { section.style.display = "none"; return; }
   section.style.display = "";
@@ -818,14 +1065,16 @@ function renderCollage(allSpStatsAtConf, spFilter) {
     note.textContent = "";
     return;
   }
-  const maxCnt = Math.max(...withArt.map(s => s.count));
+
   if (collageView === "gallery") {
-    wrap.innerHTML = `<div class="bird-gallery">` + withArt.map(s => {
+    const byMass = [...withArt].sort((a, b) => (b.meta.mass_g || 45) - (a.meta.mass_g || 45));
+    wrap.innerHTML = `<div class="bird-gallery">` + byMass.map(s => {
       const active = spFilter === s.sp ? " active" : "";
+      const massStr = formatMass(s.meta.mass_g);
       return `<div class="bird-tile${active}" data-sp="${esc(s.sp)}" title="Click to filter to ${esc(s.sp)}">
-        <img loading="lazy" src="${esc(birds[s.sp])}" alt="${esc(s.sp)}">
+        <img loading="lazy" src="${esc(birdSrc(s.meta))}" alt="${esc(s.sp)}">
         <div class="t-name">${esc(s.sp)}</div>
-        <div class="t-meta">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</div>
+        <div class="t-meta">${massStr ? `~${massStr} &middot; ` : ""}${s.count} det(s)</div>
       </div>`;
     }).join("") + `</div>`;
     wrap.querySelectorAll(".bird-tile").forEach(el => {
@@ -836,32 +1085,23 @@ function renderCollage(allSpStatsAtConf, spFilter) {
       });
     });
   } else {
-    // Deterministic organic grid-jitter layout so birds spread evenly across the washi canvas
-    const n = withArt.length;
-    const cols = Math.max(3, Math.ceil(Math.sqrt(n * 1.9)));
-    const rows = Math.ceil(n / cols);
-    const canvasH = Math.max(340, Math.min(620, rows * 118 + 60));
-    const ordered = [...withArt].sort((a, b) => hashSeed(a.sp) - hashSeed(b.sp));
-    const itemsHtml = ordered.map((s, idx) => {
-      const r = Math.floor(idx / cols);
-      const c = idx % cols;
-      const jitterX = (hashSeed(s.sp + "x") - 0.5) * 0.42;
-      const jitterY = (hashSeed(s.sp + "y") - 0.5) * 0.36;
-      const xPct = 8 + ((c + 0.5 + jitterX) / cols) * 84;
-      const yPct = 11 + ((r + 0.5 + jitterY) / rows) * 78;
-      const weight = Math.sqrt(s.count / maxCnt);
-      const widthPx = Math.round(68 + weight * 64);
-      const flip = hashSeed(s.sp + "f") > 0.52 ? "scaleX(-1)" : "";
+    const virtualW = 960;
+    const virtualH = withArt.length > 24 ? 540 : (withArt.length > 10 ? 480 : 420);
+    const placed = packSpiralCollage(withArt, virtualW, virtualH);
+    const itemsHtml = placed.map(b => {
+      const s = b.s;
+      const flip = b.flipped ? "scaleX(-1)" : "";
       const cls = spFilter ? (spFilter === s.sp ? " selected" : " dimmed") : "";
-      const z = Math.round(10 + weight * 40);
+      const massStr = formatMass(s.meta.mass_g);
+      const tipTxt = `${s.sp}${massStr ? ` (~${massStr})` : ""} · ${s.count} det(s) · max ${s.maxConf.toFixed(2)}`;
       return `<button type="button" class="collage-bird${cls}" data-sp="${esc(s.sp)}"
-        data-tip="${esc(s.sp)} · ${s.count} det(s) · max ${s.maxConf.toFixed(2)}"
-        style="left:${xPct.toFixed(1)}%;top:${yPct.toFixed(1)}%;width:${widthPx}px;z-index:${z}"
+        data-tip="${esc(tipTxt)}"
+        style="left:${b.xPct.toFixed(2)}%;top:${b.yPct.toFixed(2)}%;width:${b.wPct.toFixed(2)}%;z-index:${b.z}"
         aria-label="${esc(s.sp)}">
-        <img loading="lazy" src="${esc(birds[s.sp])}" alt="${esc(s.sp)}" style="transform:${flip}">
+        <img loading="lazy" src="${esc(birdSrc(s.meta))}" alt="${esc(s.sp)}" style="transform:${flip}">
       </button>`;
     }).join("");
-    wrap.innerHTML = `<div class="collage-canvas" style="height:${canvasH}px">${itemsHtml}<div class="collage-tip" id="collage-tip"></div></div>`;
+    wrap.innerHTML = `<div class="collage-canvas" style="aspect-ratio:${virtualW}/${virtualH};min-height:0">${itemsHtml}<div class="collage-tip" id="collage-tip"></div></div>`;
     const tip = document.getElementById("collage-tip");
     wrap.querySelectorAll(".collage-bird").forEach(el => {
       el.addEventListener("mouseenter", () => { tip.textContent = el.dataset.tip; tip.classList.add("show"); });
@@ -874,90 +1114,9 @@ function renderCollage(allSpStatsAtConf, spFilter) {
     });
   }
   note.textContent = missing.length
-    ? `${withArt.length} of ${allSpStatsAtConf.length} detected species illustrated · Not yet in woodblock set: ${missing.join(", ")}`
-    : `All ${withArt.length} detected species illustrated · Size reflects detection count`;
+    ? `${withArt.length} of ${allSpStatsAtConf.length} detected species illustrated · Not yet illustrated: ${missing.join(", ")}`
+    : `All ${withArt.length} detected species illustrated · Center-out spiral packing scaled by adult body mass`;
 }
-
-
-slider.min = DATA.meta.min_conf.toFixed(2);
-slider.value = DATA.meta.min_conf.toFixed(2);
-confVal.textContent = Number(slider.value).toFixed(2);
-
-document.getElementById("meta-line").textContent =
-  `${DATA.meta.span} · ${DATA.meta.total_files} recordings · Times in ${DATA.meta.tz_label} · Updated ${DATA.meta.generated}`;
-
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, ch => (
-    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]
-  ));
-}
-
-function rateColor(rate, maxRate) {
-  if (!maxRate || rate <= 0) return "#f3f7f2";
-  const t = Math.min(1, rate / maxRate);
-  // Soft mint (#d7efe3) -> deep forest (#1c4d3a)
-  const r = Math.round(215 + (28 - 215) * t);
-  const g = Math.round(239 + (77 - 239) * t);
-  const b = Math.round(227 + (58 - 227) * t);
-  return `rgb(${r},${g},${b})`;
-}
-
-function getFilteredDetections(minConf, spFilter, query) {
-  return DATA.detections.filter(d => {
-    if (d.conf < minConf) return false;
-    if (spFilter && d.sp !== spFilter) return false;
-    if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) return false;
-    return true;
-  });
-}
-
-function populateSpeciesSelect(minConf) {
-  const current = speciesSelect.value;
-  const counts = {};
-  for (const d of DATA.detections) {
-    if (d.conf >= minConf) counts[d.sp] = (counts[d.sp] || 0) + 1;
-  }
-  const names = Object.keys(counts).sort();
-  speciesSelect.innerHTML = `<option value="">All species (${names.length})</option>` +
-    names.map(n => `<option value="${esc(n)}">${esc(n)} (${counts[n]})</option>`).join("");
-  if (names.includes(current)) speciesSelect.value = current;
-}
-
-function render(openOverride = null) {
-  const minConf = parseFloat(slider.value);
-  confVal.textContent = minConf.toFixed(2);
-  populateSpeciesSelect(minConf);
-
-  const spFilter = speciesSelect.value;
-  const query = searchInput.value.trim().toLowerCase();
-  const sortBy = sortSelect.value;
-
-  const dets = getFilteredDetections(minConf, spFilter, query);
-
-  // Aggregate species stats
-  const spMap = {};
-  for (const d of dets) {
-    if (!spMap[d.sp]) {
-      spMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
-    }
-    spMap[d.sp].count += 1;
-    if (d.conf > spMap[d.sp].maxConf) spMap[d.sp].maxConf = d.conf;
-  }
-  const spStats = Object.values(spMap);
-  spStats.sort((a, b) => {
-    if (sortBy === "max_conf") return b.maxConf - a.maxConf || b.count - a.count;
-    if (sortBy === "alpha") return a.sp.localeCompare(b.sp);
-    return b.count - a.count || b.maxConf - a.maxConf;
-  });
-
-  // Top stats
-  const topSp = spStats.length ? spStats.reduce((a, b) => b.count > a.count ? b : a) : null;
-  document.getElementById("stats-grid").innerHTML = `
-    <div class="stat"><div class="label">Species</div><div class="value">${spStats.length}</div><div class="sub">at conf ≥ ${minConf.toFixed(2)}</div></div>
-    <div class="stat"><div class="label">Detections</div><div class="value">${dets.length}</div><div class="sub">${spFilter ? esc(spFilter) : "across all hours"}</div></div>
-    <div class="stat"><div class="label">Recording Time</div><div class="value">${DATA.meta.total_hours.toFixed(1)} h</div><div class="sub">${DATA.meta.total_files} eligible WAVs</div></div>
-    <div class="stat"><div class="label">Most Frequent</div><div class="value" style="font-size:16px;padding-top:4px">${topSp ? esc(topSp.sp) : "—"}</div><div class="sub">${topSp ? `${topSp.count} det(s), max ${topSp.maxConf.toFixed(2)}` : "none matching"}</div></div>
-  `;
 
   // Collage uses all species at minConf (highlighting active filter)
   const allSpMap = {};
@@ -1052,7 +1211,7 @@ function render(openOverride = null) {
     return `
       <details class="sp-card"${isOpen ? " open" : ""}>
         <summary>
-          ${DATA.birds && DATA.birds[s.sp] ? `<img class="sp-thumb" loading="lazy" src="${esc(DATA.birds[s.sp])}" alt="">` : ""}
+          ${DATA.birds && DATA.birds[s.sp] ? `<img class="sp-thumb" loading="lazy" src="${esc(birdSrc(DATA.birds[s.sp]))}" alt="">` : ""}
           <span class="sp-name">${esc(s.sp)}</span>
           <span class="sp-sci">(${esc(s.sci)})</span>
           <span class="sp-stats">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</span>
@@ -1271,6 +1430,7 @@ def main():
             sci = str(r.get("scientific_name", "") or "")
             rel = prepare_bird_illustration(sci, birds_dir, bundle_index=bundle_index)
             if rel:
+                rel["mass_g"] = float(BIRD_MASS_G.get(sp, DEFAULT_BIRD_MASS_G))
                 birds_map[sp] = rel
             else:
                 missing_art.append(sp)
