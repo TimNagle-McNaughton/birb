@@ -28,7 +28,7 @@ from scipy.signal import butter, resample_poly, sosfiltfilt, spectrogram as scip
 
 
 # --- SITE CONFIGURATION ----------------------------------------------------------------------
-SITE_TITLE = "Backyard Birds — AudioMoth Dashboard"
+SITE_TITLE = "AudioMoth Dashboard"
 SITE_LOCATION_LABEL = "Albuquerque, NM"  # Keep general (no exact GPS coords on public Pages)
 SITE_SUBTITLE = "Passive acoustic monitoring powered by BirdNET-Analyzer"
 TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuquerque, NM)
