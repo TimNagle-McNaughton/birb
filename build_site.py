@@ -35,6 +35,7 @@ TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuq
 
 AUDIO_PATH = "./recordings"
 RESULTS_CSV = "./detections_cache.csv"
+REJECTED_CSV = "./rejected_detections.csv"
 EBIRD_CHECKLIST_JSON = "./ebird_checklist_US-NM.json"
 OUT_DIR = "./docs"
 
@@ -218,8 +219,8 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
         times + time_offset, freqs[f_mask], vis_db,
         shading="auto", cmap=SPEC_CMAP, vmin=vmin, vmax=vmax,
     )
-    ax.axvline(det_start, color="#ff8a65", linestyle="--", linewidth=1.3, alpha=0.95, label="BirdNET window")
-    ax.axvline(det_end, color="#ff8a65", linestyle="--", linewidth=1.3, alpha=0.95)
+    ax.axvline(det_start, color="white", linestyle="--", linewidth=1.3, alpha=0.95, label="BirdNET window")
+    ax.axvline(det_end, color="white", linestyle="--", linewidth=1.3, alpha=0.95)
     ax.set_ylim(f_min, f_max)
     ax.set_ylabel("Freq (Hz)", fontsize=8.5)
     ax.set_xlabel("Time in Recording (s)", fontsize=8.5)
@@ -798,6 +799,31 @@ def main():
 
     det_df = det_df.dropna(subset=["hour"]).copy()
     det_df["hour"] = det_df["hour"].astype(int)
+
+    if os.path.exists(REJECTED_CSV):
+        rej_df = pd.read_csv(REJECTED_CSV)
+        if len(rej_df) > 0:
+            exact_keys = set()
+            seg_keys = set()
+            for _, r in rej_df.iterrows():
+                fn = str(r.get("file_name", "")).strip()
+                st = round(float(r.get("start_time", -1)), 2)
+                cn = str(r.get("common_name", "") if pd.notna(r.get("common_name")) else "").strip().lower()
+                if cn:
+                    exact_keys.add((fn, st, cn))
+                else:
+                    seg_keys.add((fn, st))
+            rej_mask = det_df.apply(
+                lambda r: (
+                    (str(r["file_name"]).strip(), round(float(r["start_time"]), 2), str(r["common_name"]).strip().lower()) in exact_keys
+                    or (str(r["file_name"]).strip(), round(float(r["start_time"]), 2)) in seg_keys
+                ),
+                axis=1,
+            )
+            n_rej = int(rej_mask.sum())
+            if n_rej > 0:
+                print(f"    Excluded {n_rej} manually rejected detection(s) from {REJECTED_CSV}.")
+            det_df = det_df[~rej_mask].copy()
 
     n_sp = det_df["common_name"].nunique()
     print(f"    Exporting {len(det_df)} detections across {n_sp} species (conf >= {EXPORT_MIN_CONFIDENCE:.2f}).")
