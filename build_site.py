@@ -603,9 +603,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   .controls {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    grid-template-columns: repeat(4, minmax(140px, 1fr)) auto;
     gap: 12px;
     align-items: end;
+  }
+  @media (max-width: 780px) {
+    .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .controls .btn-row { grid-column: 1 / -1; justify-content: flex-end; }
   }
   .ctrl label {
     display: flex;
@@ -970,8 +974,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </select>
       </div>
       <div class="btn-row">
-        <button id="btn-expand">Expand all</button>
-        <button id="btn-collapse">Collapse all</button>
         <button id="btn-reset" class="primary">Reset</button>
       </div>
     </div>
@@ -1008,7 +1010,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </section>
 
   <section class="card">
-    <h2>Species Clips &amp; Spectrograms <span class="hint" id="sp-summary"></span></h2>
+    <h2>
+      <span>Species Clips &amp; Spectrograms <span class="hint" id="sp-summary"></span></span>
+      <span class="collage-controls">
+        <button id="btn-expand" type="button">Expand all</button>
+        <button id="btn-collapse" type="button">Collapse all</button>
+      </span>
+    </h2>
     <div class="species-list" id="species-list"></div>
   </section>
 
@@ -1320,7 +1328,7 @@ slider.value = DATA.meta.min_conf.toFixed(2);
 confVal.textContent = Number(slider.value).toFixed(2);
 
 document.getElementById("meta-line").textContent =
-  `${DATA.meta.span} · ${DATA.meta.total_files} WAVs · ${DATA.meta.tz_label} · Updated ${DATA.meta.generated}`;
+  `${DATA.meta.span} · ${DATA.meta.tz_label} · Updated ${DATA.meta.generated}`;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, ch => (
@@ -1477,7 +1485,7 @@ function render(openOverride = null) {
     const clips = (DATA.clips[s.sp] || []).filter(c => c.conf >= minConf);
     const isOpen = openOverride !== null
       ? openOverride
-      : (spStats.length === 1 || idx < 2);
+      : (spStats.length === 1);
     const clipHtml = clips.length
       ? clips.map(c => {
           const box = c.box || { l: 8.5, r: 87.5, t: 11.0, b: 83.0 };
