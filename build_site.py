@@ -521,9 +521,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="only light">
 <title>__SITE_TITLE__</title>
 <style>
   :root {
+    color-scheme: light only;
     --bg: #f4f6f2;
     --surface: #ffffff;
     --border: #dde3da;
