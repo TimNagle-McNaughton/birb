@@ -7,6 +7,7 @@ All raw audio stays on your computer. Only compact preview clips, zoomed spectro
 ## Features
 
 - **Fast parallel local inference (`run_inference.py`):** Runs BirdNET-Analyzer across up to 16 CPU workers (`--workers` to override) with incremental caching, so re-running only processes newly added recordings.
+- **Battery health alerts:** Reads voltage, temperature, and low-voltage stop notes from AudioMoth WAV headers, automatically detects fresh battery swaps across multi-year archives, and prints a color-coded **OK / WARN / CRITICAL** alert in `run_inference.py` and Cell 4 of `audiomoth.ipynb` (supports `alkaline`, `nimh`, and `lithium` presets; kept off the public website).
 - **Automatic AudioMoth timezone handling:** Reads each file's `ICMT` header timezone (`UTC`, `UTC-7`, etc.) before converting to your local `TIME_ZONE`, so mixed clock settings and DST shifts stay accurate.
 - **Fast new-species triage (`audiomoth.ipynb`):**
   - `REVIEW_MODE = "unreviewed"` (default) hides already-verified species and sorts remaining newcomers fewest-detections-first so new SD card pulls take seconds to review.
@@ -80,8 +81,8 @@ Update these settings for your own location before running:
 
 | File | What to change |
 |---|---|
-| `run_inference.py` | `DEFAULT_LAT`, `DEFAULT_LON` (or pass `--lat` / `--lon` when running) |
-| `audiomoth.ipynb` (Cell 1) | `RECORDER_COORDINATES` and `TIME_ZONE` (e.g. `ZoneInfo("America/New_York")`, `ZoneInfo("America/Los_Angeles")`) |
+| `run_inference.py` | `DEFAULT_LAT`, `DEFAULT_LON`, `DEFAULT_BATTERY_TYPE` (`"alkaline"`, `"nimh"`, or `"lithium"`, or pass `--lat` / `--lon` / `--battery-type`) |
+| `audiomoth.ipynb` (Cell 2) | `RECORDER_COORDINATES`, `TIME_ZONE` (e.g. `ZoneInfo("America/New_York")`, `ZoneInfo("America/Los_Angeles")`), and `BATTERY_TYPE` |
 | `build_site.py` | `SITE_TITLE`, `SITE_LOCATION_LABEL`, `SITE_APPROX_COORDS`, `TIME_ZONE`, and `EBIRD_CHECKLIST_JSON` |
 
 > **Privacy tip:** Free GitHub Pages repositories are **public**. Use a general city-level `SITE_LOCATION_LABEL` (like `"Albuquerque, NM"`) and rounded coordinates (`SITE_APPROX_COORDS` to ~0.1 deg is accurate to under 1 minute for sunrise/sunset) in `build_site.py`, and avoid putting exact home GPS coordinates in files you push publicly.
@@ -108,8 +109,15 @@ python run_inference.py
 - **Already-analyzed files are skipped automatically** (including quiet files with 0 detections), so re-running only processes newly added recordings.
 - Useful optional flags:
   ```powershell
-  python run_inference.py --workers 16 --min-conf 0.20 --lat 35.08 --lon -106.65 --location-filter
+  python run_inference.py --workers 16 --min-conf 0.20 --battery-type nimh --lat 35.08 --lon -106.65 --location-filter
   ```
+- At the end of each run, `run_inference.py` prints a **Battery Health** summary box (latest voltage, 24-hour minimum + coldest temperature, current battery set runtime, estimated days left for alkalines, and any low-voltage shutdowns). Battery swap jumps are detected automatically.
+
+| Battery preset (`--battery-type` / `BATTERY_TYPE`) | Warn (`WARN`) | Critical (`CRITICAL`) | Best for |
+|---|---|---|---|
+| `alkaline` *(default)* | `<= 3.90 V` or `<= 3 days` left | `<= 3.70 V` or low-voltage stop | Warm weather, easy voltage slope |
+| `nimh` | `<= 3.65 V` | `<= 3.55 V` or low-voltage stop | Frequent backyard pulls (Eneloop / Eneloop Pro) |
+| `lithium` | `<= 4.40 V` | `<= 4.10 V` or low-voltage stop | Long deployments & sub-freezing cold |
 
 ### Step 3: Review new species & reject false positives
 Open Jupyter (or open `audiomoth.ipynb` in VS Code):
@@ -119,11 +127,12 @@ jupyter lab audiomoth.ipynb
 ```
 
 1. Select the **Python (audiomoth)** kernel (top right).
-2. Run **Cells 1, 2, 3, and 4**.
-   - Cell 2 reads the cached CSVs and skips inference for already-processed files.
-   - Cell 3 prints the filter funnel and plots the log-scaled frequency chart, confidence distribution, and effort-normalized hourly heatmap.
-   - Cell 4 defaults to `REVIEW_MODE = "unreviewed"`, showing only unverified species (fewest detections first) so you can focus straight on new arrivals. Set `REVIEW_MODE = "all"` to browse every species.
-3. Click **Reject** (with an optional reason like `people talking`) on any false positive to save it to `rejected_detections.csv`, or click **Verify** in a species header to save it to `verified_species.csv`. Re-run Cells 3 and 4 to refresh counts and charts.
+2. Run **Cells 1 through 6**.
+   - Cells 1 to 3 load imports, configuration (including `BATTERY_TYPE` and `REVIEW_MODE`), and helper functions.
+   - Cell 4 reads the cached CSVs (skipping already-processed files) and shows a color-coded **Battery Health** banner (green / amber / red) under the inventory summary.
+   - Cell 5 prints the filter funnel and plots the log-scaled frequency chart, confidence distribution, and effort-normalized hourly heatmap.
+   - Cell 6 defaults to `REVIEW_MODE = "new_and_unverified"`, showing unverified species (fewest detections first) plus species first heard within `NEW_SPECIES_DAYS` days so you can revisit recent newcomers. Set `REVIEW_MODE = "all"` to browse every species.
+3. Click **Reject** (with an optional reason like `people talking`) on any false positive to save it to `rejected_detections.csv`, or click **Verify** in a species header to save it to `verified_species.csv`. Re-run Cells 5 and 6 to refresh counts and charts.
 
 ### Step 4: Rebuild the website
 ```powershell
