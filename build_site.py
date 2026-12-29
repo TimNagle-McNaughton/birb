@@ -934,8 +934,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="updated" id="meta-line"></div>
   </header>
 
-  <section class="stats" id="stats-grid"></section>
-
   <section class="card" id="collage-section">
     <h2>
       <span>Detected Birds Collage <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
@@ -950,6 +948,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div id="collage-wrap"></div>
     <div class="collage-note" id="collage-note"></div>
   </section>
+
+  <section class="stats" id="stats-grid"></section>
 
   <section class="card">
     <div class="controls">
