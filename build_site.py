@@ -42,6 +42,7 @@ TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuq
 AUDIO_PATH = "./recordings"
 RESULTS_CSV = "./detections_cache.csv"
 REJECTED_CSV = "./rejected_detections.csv"
+VERIFIED_SPECIES_CSV = "./verified_species.csv"
 EBIRD_CHECKLIST_JSON = "./ebird_checklist_US-NM.json"
 OUT_DIR = "./docs"
 
@@ -756,6 +757,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
+  .ver-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    vertical-align: middle;
+    margin-left: 4px;
+    line-height: 1;
+  }
   audio { height: 32px; max-width: 100%; }
   .clip-card img {
     width: 100%;
@@ -950,7 +966,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </section>
 
   <section class="card">
-    <h2>Detection Frequency <span class="hint">Click a bar to filter to that species</span></h2>
+    <h2>
+      <span>Detection Frequency <span class="hint" id="bar-hint">Log scale &middot; click a bar to filter</span></span>
+      <span class="collage-controls">
+        <button id="scale-log" class="active" type="button">Log</button>
+        <button id="scale-linear" type="button">Linear</button>
+      </span>
+    </h2>
     <div class="bars" id="bar-chart"></div>
   </section>
 
@@ -995,8 +1017,11 @@ const viewCollageBtn = document.getElementById("view-collage");
 const viewGalleryBtn = document.getElementById("view-gallery");
 const posePerchedBtn = document.getElementById("pose-perched");
 const poseFlightBtn = document.getElementById("pose-flight");
+const scaleLogBtn = document.getElementById("scale-log");
+const scaleLinearBtn = document.getElementById("scale-linear");
 let collageView = "collage";
 let birdPose = "perched";
+let barScale = "log";
 
 function hashSeed(str) {
   let h = 2166136261;
@@ -1013,6 +1038,16 @@ function activePoseMeta(birdObj) {
   const poseData = birdObj[birdPose] || birdObj.perched || birdObj.flight || birdObj;
   return { ...poseData, mass_g: birdObj.mass_g || poseData.mass_g || 45 };
 }
+
+function isVerifiedSp(sp) {
+  return VERIFIED_SET.has(String(sp || "").toLowerCase());
+}
+
+function verBadgeHtml(sp) {
+  return isVerifiedSp(sp) ? `<span class="ver-check" title="Verified by ear">&#10003;</span>` : "";
+}
+
+const VERIFIED_SET = new Set((DATA.verified || []).map(s => String(s).toLowerCase()));
 
 function birdSrc(meta) {
   const m = activePoseMeta(meta);
@@ -1223,7 +1258,7 @@ function renderCollage(allSpStatsAtConf, spFilter) {
       const massStr = formatMass(s.meta.mass_g);
       return `<div class="bird-tile${active}" data-sp="${esc(s.sp)}" title="Click to filter to ${esc(s.sp)}">
         <img loading="lazy" src="${esc(birdSrc(s.meta))}" alt="${esc(s.sp)}">
-        <div class="t-name">${esc(s.sp)}</div>
+        <div class="t-name">${esc(s.sp)}${verBadgeHtml(s.sp)}</div>
         <div class="t-meta">${massStr ? `~${massStr} &middot; ` : ""}${s.count} det(s)</div>
       </div>`;
     }).join("") + `</div>`;
@@ -1243,7 +1278,7 @@ function renderCollage(allSpStatsAtConf, spFilter) {
       const flip = b.flipped ? "scaleX(-1)" : "";
       const cls = spFilter ? (spFilter === s.sp ? " selected" : " dimmed") : "";
       const massStr = formatMass(s.meta.mass_g);
-      const tipTxt = `${s.sp}${massStr ? ` (~${massStr})` : ""} · ${s.count} det(s) · max ${s.maxConf.toFixed(2)}`;
+      const tipTxt = `${s.sp}${isVerifiedSp(s.sp) ? " ✓" : ""}${massStr ? ` (~${massStr})` : ""} · ${s.count} det(s) · max ${s.maxConf.toFixed(2)}`;
       return `<button type="button" class="collage-bird${cls}" data-sp="${esc(s.sp)}"
         data-tip="${esc(tipTxt)}"
         style="left:${b.xPct.toFixed(2)}%;top:${b.yPct.toFixed(2)}%;width:${b.wPct.toFixed(2)}%;z-index:${b.z}"
@@ -1362,15 +1397,20 @@ function render(openOverride = null) {
 
   // Bar chart
   const barEl = document.getElementById("bar-chart");
+  document.getElementById("bar-hint").textContent =
+    `${barScale === "log" ? "Log scale" : "Linear scale"} · click a bar to filter`;
   if (!spStats.length) {
     barEl.innerHTML = `<div class="empty">No detections match your current filters.</div>`;
   } else {
     const maxCnt = Math.max(...spStats.map(s => s.count));
+    const logDenom = Math.log10(maxCnt + 1) || 1;
     barEl.innerHTML = spStats.map(s => {
-      const pct = (s.count / maxCnt) * 100;
+      const pct = barScale === "log"
+        ? (Math.log10(s.count + 1) / logDenom) * 100
+        : (s.count / maxCnt) * 100;
       const active = spFilter === s.sp ? " active" : "";
       return `<div class="bar-row${active}" data-sp="${esc(s.sp)}" title="Click to filter to ${esc(s.sp)}">
-        <div class="bar-label">${esc(s.sp)}</div>
+        <div class="bar-label">${esc(s.sp)}${verBadgeHtml(s.sp)}</div>
         <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
         <div class="bar-count">${s.count}</div>
       </div>`;
@@ -1450,7 +1490,7 @@ function render(openOverride = null) {
       <details class="sp-card"${isOpen ? " open" : ""}>
         <summary>
           ${DATA.birds && DATA.birds[s.sp] ? `<img class="sp-thumb" loading="lazy" src="${esc(birdSrc(DATA.birds[s.sp]))}" alt="">` : ""}
-          <span class="sp-name">${esc(s.sp)}</span>
+          <span class="sp-name">${esc(s.sp)}${verBadgeHtml(s.sp)}</span>
           <span class="sp-sci">(${esc(s.sci)})</span>
           <span class="sp-stats">${s.count} det(s) &middot; max ${s.maxConf.toFixed(2)}</span>
         </summary>
@@ -1472,6 +1512,7 @@ function syncHashState() {
   if (sortSelect.value && sortSelect.value !== "count") params.set("sort", sortSelect.value);
   if (collageView !== "collage") params.set("view", collageView);
   if (birdPose !== "perched") params.set("pose", birdPose);
+  if (barScale !== "log") params.set("scale", barScale);
   const str = params.toString();
   const nextHash = str ? `#${str}` : "";
   if (window.location.hash !== nextHash) {
@@ -1503,6 +1544,10 @@ function applyHashState() {
   birdPose = pose === "flight" ? "flight" : "perched";
   posePerchedBtn.classList.toggle("active", birdPose === "perched");
   poseFlightBtn.classList.toggle("active", birdPose === "flight");
+  const scale = params.get("scale");
+  barScale = scale === "linear" ? "linear" : "log";
+  scaleLogBtn.classList.toggle("active", barScale === "log");
+  scaleLinearBtn.classList.toggle("active", barScale === "linear");
 }
 
 function fmtHour(h) {
@@ -1625,6 +1670,18 @@ slider.addEventListener("input", () => render());
 speciesSelect.addEventListener("change", () => render());
 searchInput.addEventListener("input", () => render());
 sortSelect.addEventListener("change", () => render());
+scaleLogBtn.addEventListener("click", () => {
+  barScale = "log";
+  scaleLogBtn.classList.add("active");
+  scaleLinearBtn.classList.remove("active");
+  render();
+});
+scaleLinearBtn.addEventListener("click", () => {
+  barScale = "linear";
+  scaleLinearBtn.classList.add("active");
+  scaleLogBtn.classList.remove("active");
+  render();
+});
 posePerchedBtn.addEventListener("click", () => {
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
@@ -1674,6 +1731,9 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
   poseFlightBtn.classList.remove("active");
+  barScale = "log";
+  scaleLogBtn.classList.add("active");
+  scaleLinearBtn.classList.remove("active");
   render();
 });
 window.addEventListener("hashchange", () => {
@@ -1881,6 +1941,12 @@ def main():
             print(f"    Not in AvianVisitors repo ({len(missing_art)}): {', '.join(missing_art)}")
 
 
+    verified_species = []
+    if os.path.exists(VERIFIED_SPECIES_CSV):
+        ver_df = pd.read_csv(VERIFIED_SPECIES_CSV)
+        if "common_name" in ver_df.columns:
+            verified_species = sorted({str(x).strip() for x in ver_df["common_name"].dropna() if str(x).strip()})
+
     payload = {
         "meta": {
             "span": span_str,
@@ -1896,6 +1962,7 @@ def main():
         "detections": det_records,
         "clips": clips_by_sp,
         "birds": birds_map,
+        "verified": verified_species,
     }
 
     print("4/4 Writing docs/index.html...")

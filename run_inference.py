@@ -169,7 +169,7 @@ def _flush_cache(
 
 
 def main():
-    default_workers = max(1, min((os.cpu_count() or 2) - 2, 8))
+    default_workers = max(1, min((os.cpu_count() or 2) - 2, 16))
 
     parser = argparse.ArgumentParser(description="Parallel BirdNET inference for AudioMoth WAVs")
     parser.add_argument("--audio-path", default=DEFAULT_AUDIO_PATH)
