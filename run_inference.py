@@ -15,9 +15,11 @@ import contextlib
 import glob
 import io
 import os
+import re
+import struct
 import wave
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
 import numpy as np
@@ -31,6 +33,37 @@ DEFAULT_LON = -106.65114
 DEFAULT_MIN_CONF = 0.20
 DEFAULT_MIN_DURATION_SEC = 3.0
 DEFAULT_SAVE_EVERY = 10
+DEFAULT_BATTERY_TYPE = "alkaline"  # "alkaline", "nimh", or "lithium"
+
+BATTERY_PRESETS = {
+    "alkaline": {
+        "label": "3x AA Alkaline",
+        "warn_v": 3.9,
+        "crit_v": 3.7,
+        "cutoff_v": 3.6,
+        "swap_jump_v": 0.4,
+    },
+    "nimh": {
+        "label": "3x AA NiMH (rechargeable)",
+        "warn_v": 3.65,
+        "crit_v": 3.55,
+        "cutoff_v": 3.55,
+        "swap_jump_v": 0.25,
+    },
+    "lithium": {
+        "label": "3x AA Lithium (primary)",
+        "warn_v": 4.4,
+        "crit_v": 4.1,
+        "cutoff_v": 4.1,
+        "swap_jump_v": 0.4,
+    },
+}
+
+_AUDIOMOTH_ICMT_RE = re.compile(
+    r"Recorded at (\d{2}:\d{2}:\d{2} \d{2}/\d{2}/\d{4}) \(([^)]+)\) "
+    r"by AudioMoth (\w+) at ([^ ]+) gain while battery was ([0-9.]+)V "
+    r"and temperature was ([0-9.-]+)C\.(.*)"
+)
 
 DETECTION_COLS = [
     "file_name",
@@ -54,6 +87,175 @@ def parse_audiomoth_filename(filename):
         return datetime.strptime(stem, "%Y%m%d_%H%M%S")
     except ValueError:
         return None
+
+
+def _parse_utc_offset(tz_label):
+    if not tz_label:
+        return timezone.utc
+    s = tz_label.strip().upper()
+    if s in ("UTC", "GMT", "Z"):
+        return timezone.utc
+    m = re.match(r"^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$", s)
+    if not m:
+        return timezone.utc
+    sign = 1 if m.group(1) == "+" else -1
+    return timezone(sign * timedelta(hours=int(m.group(2)), minutes=int(m.group(3) or 0)))
+
+
+def extract_audiomoth_battery_info(file_path, duration_sec=0.0):
+    """Read AudioMoth ICMT comment for timestamp (UTC), battery voltage, temp, and stop reason."""
+    comment = ""
+    try:
+        with open(file_path, "rb") as f:
+            hdr = f.read(12)
+            if len(hdr) >= 12 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+                while True:
+                    ch = f.read(8)
+                    if len(ch) < 8:
+                        break
+                    cid, csz = ch[:4], struct.unpack("<I", ch[4:8])[0]
+                    if cid == b"LIST":
+                        data = f.read(csz)
+                        if data[:4] == b"INFO":
+                            pos = 4
+                            while pos + 8 <= len(data):
+                                sid = data[pos:pos + 4]
+                                ssz = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+                                sb = data[pos + 8:pos + 8 + ssz]
+                                if sid == b"ICMT":
+                                    comment = sb.rstrip(b"\x00").decode("ascii", errors="replace").strip()
+                                    break
+                                pos += 8 + ssz + (ssz % 2)
+                        break
+                    elif cid == b"data":
+                        break
+                    else:
+                        f.seek(csz + (csz % 2), os.SEEK_CUR)
+    except Exception:
+        return None
+
+    m = _AUDIOMOTH_ICMT_RE.match(comment)
+    if not m:
+        return None
+    ts_str, tz_str, _dev, _gain, volt_s, temp_s, tail = m.groups()
+    try:
+        ts_utc = datetime.strptime(ts_str, "%H:%M:%S %d/%m/%Y").replace(
+            tzinfo=_parse_utc_offset(tz_str)
+        ).astimezone(timezone.utc)
+    except ValueError:
+        return None
+    return {
+        "file_name": os.path.basename(file_path),
+        "ts": ts_utc,
+        "battery_v": float(volt_s),
+        "temp_c": float(temp_s),
+        "duration_sec": float(duration_sec),
+        "stop_reason": tail.strip(),
+    }
+
+
+def assess_battery_health(records, battery_type=DEFAULT_BATTERY_TYPE):
+    """Evaluate current battery set health using chronological WAV ICMT telemetry."""
+    btype = battery_type.lower().strip()
+    preset = BATTERY_PRESETS.get(btype, BATTERY_PRESETS["alkaline"])
+    valid = [r for r in records if r and r.get("ts") is not None and r.get("battery_v") is not None]
+    if not valid:
+        return None
+    valid.sort(key=lambda r: r["ts"])
+
+    # Detect most recent fresh battery swap via upward voltage jump
+    cycle_start = 0
+    running_min = valid[0]["battery_v"]
+    for i in range(1, len(valid)):
+        v = valid[i]["battery_v"]
+        if v < running_min:
+            running_min = v
+        elif (v - running_min) >= preset["swap_jump_v"] and v >= (preset["warn_v"] + 0.25):
+            cycle_start = i
+            running_min = v
+
+    cycle = valid[cycle_start:]
+    latest = cycle[-1]
+    latest_ts = latest["ts"]
+    latest_v = latest["battery_v"]
+    start_v = cycle[0]["battery_v"]
+    cycle_days = max(0.0, (latest_ts - cycle[0]["ts"]).total_seconds() / 86400.0)
+    cycle_rec_hours = sum(r.get("duration_sec", 0.0) for r in cycle) / 3600.0
+
+    cutoff_24h = latest_ts - timedelta(hours=24)
+    recent = [r for r in cycle if r["ts"] >= cutoff_24h]
+    min_24h_v = min(r["battery_v"] for r in recent)
+    min_24h_temp = min(r["temp_c"] for r in recent)
+    low_volt_stops = [r for r in cycle if "voltage" in r.get("stop_reason", "").lower()]
+
+    # Estimate remaining days when there is a meaningful discharge slope (e.g., alkaline)
+    est_days_left = None
+    v_drop = start_v - latest_v
+    if btype == "alkaline" and cycle_days >= 1.0 and v_drop >= 0.20:
+        v_per_day = v_drop / cycle_days
+        if v_per_day > 0:
+            est_days_left = max(0.0, (latest_v - preset["cutoff_v"]) / v_per_day)
+
+    if low_volt_stops or latest_v <= preset["crit_v"] or min_24h_v <= preset["crit_v"]:
+        level = "CRITICAL"
+        advice = "CHANGE BATTERIES NOW"
+    elif (
+        latest_v <= preset["warn_v"]
+        or min_24h_v <= preset["warn_v"]
+        or (est_days_left is not None and est_days_left <= 3.0)
+    ):
+        level = "WARN"
+        advice = "Plan to swap batteries on next pull"
+    else:
+        level = "OK"
+        advice = "Batteries healthy"
+
+    return {
+        "level": level,
+        "advice": advice,
+        "battery_type": btype,
+        "preset_label": preset["label"],
+        "latest_v": latest_v,
+        "min_24h_v": min_24h_v,
+        "min_24h_temp": min_24h_temp,
+        "start_v": start_v,
+        "cycle_days": cycle_days,
+        "cycle_rec_hours": cycle_rec_hours,
+        "est_days_left": est_days_left,
+        "low_volt_stops": len(low_volt_stops),
+        "warn_v": preset["warn_v"],
+        "crit_v": preset["crit_v"],
+    }
+
+
+def print_battery_report(health):
+    if not health:
+        return
+    colors = {"OK": "\033[92m", "WARN": "\033[93m", "CRITICAL": "\033[91m"}
+    reset = "\033[0m"
+    c = colors.get(health["level"], "")
+    est_part = (
+        f" | est. ~{health['est_days_left']:.1f} day(s) left"
+        if health["est_days_left"] is not None
+        else ""
+    )
+    stop_part = (
+        f" | {health['low_volt_stops']} low-voltage stop(s)!"
+        if health["low_volt_stops"] > 0
+        else ""
+    )
+    border = "=" * 74
+    print(f"\n{c}{border}")
+    print(f" BATTERY [{health['level']}]: {health['advice']} ({health['preset_label']})")
+    print(
+        f"   Latest: {health['latest_v']:.1f}V | 24h min: {health['min_24h_v']:.1f}V "
+        f"(coldest {health['min_24h_temp']:.1f}C) | warn <= {health['warn_v']:.2f}V, crit <= {health['crit_v']:.2f}V"
+    )
+    print(
+        f"   Current set: {health['start_v']:.1f}V -> {health['latest_v']:.1f}V over "
+        f"{health['cycle_days']:.1f} day(s) ({health['cycle_rec_hours']:.1f} rec hrs){est_part}{stop_part}"
+    )
+    print(f"{border}{reset}\n")
 
 
 def get_wav_duration_sec(file_path):
@@ -183,6 +385,8 @@ def main():
     parser.add_argument("--save-every", type=int, default=DEFAULT_SAVE_EVERY)
     parser.add_argument("--location-filter", action="store_true",
                         help="Enable BirdNET built-in lat/lon/date species filtering (off by default)")
+    parser.add_argument("--battery-type", choices=sorted(BATTERY_PRESETS.keys()), default=DEFAULT_BATTERY_TYPE,
+                        help="Battery chemistry for low-battery alerts (default: %(default)s)")
     parser.add_argument("--reprocess", action="store_true")
     args = parser.parse_args()
 
@@ -192,14 +396,20 @@ def main():
     audio_files = sorted(glob.glob(os.path.join(args.audio_path, "*.[wW][aA][vV]")))
     eligible = []
     skipped = []
+    battery_records = []
     for fp in audio_files:
         dur, err = get_wav_duration_sec(fp)
+        binfo = extract_audiomoth_battery_info(fp, duration_sec=dur)
+        if binfo:
+            battery_records.append(binfo)
         fname = os.path.basename(fp)
         if err or dur < args.min_duration:
             skipped.append((fname, err or f"{dur:.1f}s"))
             continue
         dt = parse_audiomoth_filename(fname)
         eligible.append((fp, fname, dt.isoformat() if dt else None))
+
+    battery_health = assess_battery_health(battery_records, battery_type=args.battery_type)
 
     if args.reprocess:
         processed_df = pd.DataFrame(columns=["file_name", "num_detections", "status"])
@@ -217,6 +427,7 @@ def main():
     )
     if not pending:
         print("All eligible files are already cached. Nothing to run.")
+        print_battery_report(battery_health)
         return
 
     workers = max(1, min(args.workers, len(pending)))
@@ -289,6 +500,7 @@ def main():
         f"Done in {total_elapsed:.1f}s | processed {completed}/{len(pending)} file(s) | "
         f"+{total_dets_new} new det(s) | total cached: {len(detections_df)} raw det(s)"
     )
+    print_battery_report(battery_health)
 
 
 if __name__ == "__main__":
