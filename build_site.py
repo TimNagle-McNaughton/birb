@@ -219,69 +219,21 @@ def load_avian_bundle_index(bundle_id=AVIAN_BUNDLE_ID):
     for sp in (manifest or {}).get("species", []):
         sci = sp.get("scientific_name", "")
         poses = sp.get("poses", [])
-        perched = next((p for p in poses if p.get("id") == "perched"), poses[0] if poses else None)
-        if sci and perched and perched.get("sha256"):
-            index[slugify_sci(sci)] = perched["sha256"]
+        if not sci or not poses:
+            continue
+        entry = {}
+        for pose_id in ("perched", "flight"):
+            hit = next((p for p in poses if p.get("id") == pose_id and p.get("sha256")), None)
+            if hit:
+                entry[pose_id] = hit["sha256"]
+        if "perched" not in entry and poses[0].get("sha256"):
+            entry["perched"] = poses[0]["sha256"]
+        if entry:
+            index[slugify_sci(sci)] = entry
     return index
 
 
-def prepare_bird_illustration(sci_name, out_birds_dir, bundle_index=None):
-    """Fetch & optimize a Japanese Woodblock PNG from AvianVisitors into docs/birds/<slug>.webp."""
-    if not ENABLE_BIRD_COLLAGE or not sci_name:
-        return None
-
-    os.makedirs(ILLUSTRATIONS_CACHE_DIR, exist_ok=True)
-    os.makedirs(out_birds_dir, exist_ok=True)
-
-    raw_slug = slugify_sci(sci_name)
-    candidates = [raw_slug]
-    alias = SCIENTIFIC_NAME_ALIASES.get(sci_name.strip().lower())
-    if alias:
-        candidates.append(slugify_sci(alias))
-    # Also check reverse alias in case BirdNET updates name before AvianVisitors does
-    for old_n, new_n in SCIENTIFIC_NAME_ALIASES.items():
-        if new_n == sci_name.strip().lower():
-            candidates.append(slugify_sci(old_n))
-    candidates = list(dict.fromkeys(c for c in candidates if c))
-
-    chosen_slug = None
-    cached_png = None
-    for slug in candidates:
-        p = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}.png")
-        if os.path.exists(p) and os.path.getsize(p) > 0:
-            chosen_slug = slug
-            cached_png = p
-            break
-
-    if cached_png is None:
-        bundle_index = bundle_index or {}
-        for slug in candidates:
-            urls = []
-            if slug in bundle_index:
-                urls.append(f"{AVIAN_OBJECTS_BASE_URL}/{bundle_index[slug]}.png")
-            urls.append(f"{AVIAN_VISITORS_BASE_URL}/{slug}.png")
-            dst = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}.png")
-            for url in urls:
-                try:
-                    req = urllib.request.Request(url, headers={"User-Agent": "AudioMothDashboard/1.0"})
-                    with urllib.request.urlopen(req, timeout=15) as resp:
-                        blob = resp.read()
-                    if blob:
-                        with open(dst, "wb") as f:
-                            f.write(blob)
-                        chosen_slug = slug
-                        cached_png = dst
-                        break
-                except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
-                    continue
-            if cached_png is not None:
-                break
-
-    if cached_png is None:
-        return None
-
-    webp_name = f"{chosen_slug}.webp"
-    webp_path = os.path.join(out_birds_dir, webp_name)
+def _encode_pose_webp(cached_png, webp_path, webp_rel):
     with Image.open(cached_png).convert("RGBA") as im:
         bbox = im.getbbox()
         if bbox:
@@ -306,12 +258,78 @@ def prepare_bird_illustration(sci_name, out_birds_dir, bundle_index=None):
         mask_b64 = base64.b64encode(packed).decode("ascii")
 
     return {
-        "src": f"birds/{webp_name}",
+        "src": webp_rel,
         "aspect": aspect,
         "mw": mw,
         "mh": mh,
         "mask": mask_b64,
     }
+
+
+def _fetch_pose_png(candidates, pose_id, bundle_index):
+    suffix = "-2" if pose_id == "flight" else ""
+    for slug in candidates:
+        p = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}{suffix}.png")
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            return slug, p
+
+    bundle_index = bundle_index or {}
+    for slug in candidates:
+        urls = []
+        b_entry = bundle_index.get(slug)
+        if isinstance(b_entry, dict) and b_entry.get(pose_id):
+            urls.append(f"{AVIAN_OBJECTS_BASE_URL}/{b_entry[pose_id]}.png")
+        elif isinstance(b_entry, str) and pose_id == "perched":
+            urls.append(f"{AVIAN_OBJECTS_BASE_URL}/{b_entry}.png")
+        urls.append(f"{AVIAN_VISITORS_BASE_URL}/{slug}{suffix}.png")
+        dst = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}{suffix}.png")
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "AudioMothDashboard/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    blob = resp.read()
+                if blob:
+                    with open(dst, "wb") as f:
+                        f.write(blob)
+                    return slug, dst
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+                continue
+    return None, None
+
+
+def prepare_bird_illustration(sci_name, out_birds_dir, bundle_index=None):
+    """Fetch & optimize perched + flight Japanese Woodblock PNGs into docs/birds/."""
+    if not ENABLE_BIRD_COLLAGE or not sci_name:
+        return None
+
+    os.makedirs(ILLUSTRATIONS_CACHE_DIR, exist_ok=True)
+    os.makedirs(out_birds_dir, exist_ok=True)
+
+    raw_slug = slugify_sci(sci_name)
+    candidates = [raw_slug]
+    alias = SCIENTIFIC_NAME_ALIASES.get(sci_name.strip().lower())
+    if alias:
+        candidates.append(slugify_sci(alias))
+    for old_n, new_n in SCIENTIFIC_NAME_ALIASES.items():
+        if new_n == sci_name.strip().lower():
+            candidates.append(slugify_sci(old_n))
+    candidates = list(dict.fromkeys(c for c in candidates if c))
+
+    result = {}
+    for pose_id in ("perched", "flight"):
+        slug, png_path = _fetch_pose_png(candidates, pose_id, bundle_index)
+        if png_path is not None:
+            suffix = "-2" if pose_id == "flight" else ""
+            webp_name = f"{slug}{suffix}.webp"
+            result[pose_id] = _encode_pose_webp(
+                png_path,
+                os.path.join(out_birds_dir, webp_name),
+                f"birds/{webp_name}",
+            )
+
+    if not result:
+        return None
+    return result
 
 
 def parse_utc_offset(tz_label):
@@ -920,6 +938,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <h2>
       <span>Detected Birds Collage <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
       <span class="collage-controls">
+        <button id="pose-perched" class="active" type="button">Perched</button>
+        <button id="pose-flight" type="button">In Flight</button>
+        <span style="color:var(--border);margin:0 2px;">|</span>
         <button id="view-collage" class="active" type="button">Collage</button>
         <button id="view-gallery" type="button">Gallery</button>
       </span>
@@ -972,7 +993,10 @@ const searchInput = document.getElementById("search-input");
 const sortSelect = document.getElementById("sort-select");
 const viewCollageBtn = document.getElementById("view-collage");
 const viewGalleryBtn = document.getElementById("view-gallery");
+const posePerchedBtn = document.getElementById("pose-perched");
+const poseFlightBtn = document.getElementById("pose-flight");
 let collageView = "collage";
+let birdPose = "perched";
 
 function hashSeed(str) {
   let h = 2166136261;
@@ -983,8 +1007,16 @@ function hashSeed(str) {
   return (h >>> 0) / 4294967295;
 }
 
+function activePoseMeta(birdObj) {
+  if (!birdObj) return null;
+  if (typeof birdObj === "string") return { src: birdObj, mass_g: 45, aspect: 1 };
+  const poseData = birdObj[birdPose] || birdObj.perched || birdObj.flight || birdObj;
+  return { ...poseData, mass_g: birdObj.mass_g || poseData.mass_g || 45 };
+}
+
 function birdSrc(meta) {
-  return typeof meta === "string" ? meta : meta.src;
+  const m = activePoseMeta(meta);
+  return m ? m.src : "";
 }
 
 function formatMass(g) {
@@ -1174,7 +1206,7 @@ function renderCollage(allSpStatsAtConf, spFilter) {
   const birds = DATA.birds || {};
   const withArt = allSpStatsAtConf
     .filter(s => birds[s.sp])
-    .map(s => ({ ...s, meta: typeof birds[s.sp] === "string" ? { src: birds[s.sp], mass_g: 45, aspect: 1 } : birds[s.sp] }));
+    .map(s => ({ ...s, meta: activePoseMeta(birds[s.sp]) }));
   const missing = allSpStatsAtConf.filter(s => !birds[s.sp]).map(s => s.sp);
   if (!Object.keys(birds).length) { section.style.display = "none"; return; }
   section.style.display = "";
@@ -1439,6 +1471,7 @@ function syncHashState() {
   if (searchInput.value.trim()) params.set("q", searchInput.value.trim());
   if (sortSelect.value && sortSelect.value !== "count") params.set("sort", sortSelect.value);
   if (collageView !== "collage") params.set("view", collageView);
+  if (birdPose !== "perched") params.set("pose", birdPose);
   const str = params.toString();
   const nextHash = str ? `#${str}` : "";
   if (window.location.hash !== nextHash) {
@@ -1466,6 +1499,10 @@ function applyHashState() {
   collageView = view === "gallery" ? "gallery" : "collage";
   viewCollageBtn.classList.toggle("active", collageView === "collage");
   viewGalleryBtn.classList.toggle("active", collageView === "gallery");
+  const pose = params.get("pose");
+  birdPose = pose === "flight" ? "flight" : "perched";
+  posePerchedBtn.classList.toggle("active", birdPose === "perched");
+  poseFlightBtn.classList.toggle("active", birdPose === "flight");
 }
 
 function fmtHour(h) {
@@ -1588,6 +1625,18 @@ slider.addEventListener("input", () => render());
 speciesSelect.addEventListener("change", () => render());
 searchInput.addEventListener("input", () => render());
 sortSelect.addEventListener("change", () => render());
+posePerchedBtn.addEventListener("click", () => {
+  birdPose = "perched";
+  posePerchedBtn.classList.add("active");
+  poseFlightBtn.classList.remove("active");
+  render();
+});
+poseFlightBtn.addEventListener("click", () => {
+  birdPose = "flight";
+  poseFlightBtn.classList.add("active");
+  posePerchedBtn.classList.remove("active");
+  render();
+});
 viewCollageBtn.addEventListener("click", () => {
   collageView = "collage";
   viewCollageBtn.classList.add("active");
@@ -1622,6 +1671,9 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   collageView = "collage";
   viewCollageBtn.classList.add("active");
   viewGalleryBtn.classList.remove("active");
+  birdPose = "perched";
+  posePerchedBtn.classList.add("active");
+  poseFlightBtn.classList.remove("active");
   render();
 });
 window.addEventListener("hashchange", () => {
