@@ -560,6 +560,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     gap: 4px 10px;
   }
   header h1 { margin: 0; font-size: clamp(17px, 3vw, 22px); letter-spacing: -0.02em; line-height: 1.2; }
+  header .sec-link { color: #fff; opacity: 0.5; font-size: 0.85em; }
+  header .sec-link:hover { opacity: 1; color: #fff; }
+  header[id] { scroll-margin-top: 12px; }
   .header-loc { font-size: 12.5px; opacity: 0.9; font-weight: 500; }
   .updated { margin-top: 3px; font-size: 11.5px; opacity: 0.82; line-height: 1.3; }
 
@@ -672,11 +675,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   /* Heatmap */
   .hm-scroll { overflow-x: auto; padding-bottom: 4px; }
+  .hm-inner { width: 100%; min-width: 789px; }
   .hm-grid {
     display: grid;
     grid-template-columns: repeat(24, minmax(30px, 1fr));
     gap: 3px;
-    min-width: 720px;
+    width: 100%;
   }
   .hm-cell {
     height: 36px;
@@ -711,7 +715,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .hm-daylight {
     position: relative;
     height: 12px;
-    min-width: 720px;
+    width: 100%;
     border-radius: 6px;
     background: #2f3e52;
     overflow: hidden;
@@ -940,9 +944,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <header>
+  <header id="top">
     <div class="header-top">
-      <h1>__SITE_TITLE__</h1>
+      <h1>__SITE_TITLE__<a class="sec-link" href="#top" data-sec="top" title="Direct link to top">#</a></h1>
       <span class="header-loc">__SITE_LOCATION_LABEL__</span>
     </div>
     <div class="updated" id="meta-line"></div>
@@ -1007,9 +1011,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <section class="card" id="hourly">
     <h2><span>Hourly Call Rate<a class="sec-link" href="#hourly" data-sec="hourly" title="Direct link to hourly call rate">#</a></span> <span class="hint" id="hm-subtitle">Color = detections per recorded hour &middot; Number = raw count</span></h2>
     <div class="hm-scroll">
-      <div class="hm-daylight" id="hm-daylight"></div>
-      <div class="hm-grid" id="hm-grid"></div>
-      <div class="hm-grid" id="hm-labels"></div>
+      <div class="hm-inner">
+        <div class="hm-daylight" id="hm-daylight"></div>
+        <div class="hm-grid" id="hm-grid"></div>
+        <div class="hm-grid" id="hm-labels"></div>
+      </div>
     </div>
     <div class="hm-sun-note" id="hm-sun-note"></div>
     <div class="hm-legend">
@@ -1057,7 +1063,7 @@ let collageView = "collage";
 let birdPose = "perched";
 let barScale = "log";
 let activeSection = "";
-const VALID_SECTIONS = new Set(["collage", "frequency", "hourly", "clips"]);
+const VALID_SECTIONS = new Set(["top", "collage", "frequency", "hourly", "clips"]);
 
 function hashSeed(str) {
   let h = 2166136261;
