@@ -228,12 +228,35 @@ def assess_battery_health(records, battery_type=DEFAULT_BATTERY_TYPE):
     }
 
 
+def _enable_ansi_colors():
+    """Enable VT100 ANSI colors on Windows console; return True if supported."""
+    import sys
+    if not sys.stdout.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+        if mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+            return True
+        return bool(kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+    except Exception:
+        return False
+
+
 def print_battery_report(health):
     if not health:
         return
+    use_color = _enable_ansi_colors()
     colors = {"OK": "\033[92m", "WARN": "\033[93m", "CRITICAL": "\033[91m"}
-    reset = "\033[0m"
-    c = colors.get(health["level"], "")
+    c = colors.get(health["level"], "") if use_color else ""
+    reset = "\033[0m" if use_color else ""
     est_part = (
         f" | est. ~{health['est_days_left']:.1f} day(s) left"
         if health["est_days_left"] is not None
