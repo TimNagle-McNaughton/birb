@@ -24,20 +24,32 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from PIL import Image
-from scipy.signal import butter, resample_poly, sosfiltfilt, spectrogram as scipy_spectrogram
-
+from scipy.signal import (
+    butter,
+    resample_poly,
+    sosfiltfilt,
+    spectrogram as scipy_spectrogram,
+)
 
 # --- SITE CONFIGURATION ----------------------------------------------------------------------
 SITE_TITLE = "AudioMoth Dashboard"
-SITE_LOCATION_LABEL = "Albuquerque, NM"  # Keep general (no exact GPS coords on public Pages)
-SITE_APPROX_COORDS = (35.1, -106.7)      # Rounded to ~0.1 deg for accurate sunrise/sunset (<1 min)
+SITE_LOCATION_LABEL = (
+    "Albuquerque, NM"  # Keep general (no exact GPS coords on public Pages)
+)
+SITE_APPROX_COORDS = (
+    35.1,
+    -106.7,
+)  # Rounded to ~0.1 deg for accurate sunrise/sunset (<1 min)
 SITE_SUBTITLE = "Passive acoustic monitoring powered by BirdNET-Analyzer"
-TIME_ZONE = ZoneInfo("America/Denver")   # Local display timezone (matches Albuquerque, NM)
+TIME_ZONE = ZoneInfo(
+    "America/Denver"
+)  # Local display timezone (matches Albuquerque, NM)
 
 AUDIO_PATH = "./recordings"
 RESULTS_CSV = "./detections_cache.csv"
@@ -47,8 +59,8 @@ BIRD_MASSES_CSV = "./bird_masses.csv"
 EBIRD_CHECKLIST_JSON = "./ebird_checklist_US-NM.json"
 OUT_DIR = "./docs"
 
-EXPORT_MIN_CONFIDENCE = 0.50     # Minimum confidence included in the website slider range
-MIN_DURATION_SEC = 3.0           # Exclude 0 s / sub-window files from effort calculations
+EXPORT_MIN_CONFIDENCE = 0.50  # Minimum confidence included in the website slider range
+MIN_DURATION_SEC = 3.0  # Exclude 0 s / sub-window files from effort calculations
 NOISE_CATEGORIES = {"human vocal", "engine", "dog"}
 
 # Map older BirdNET scientific names to current eBird taxonomy
@@ -57,13 +69,13 @@ SCIENTIFIC_NAME_ALIASES = {
 }
 
 # Audio clip & spectrogram settings
-TOP_N_CLIPS_PER_SPECIES = 3      # Audio + spectrogram cards generated per species
-CLIP_PADDING_SEC = 1.0           # Extra context seconds before/after BirdNET's 3 s window
-CLIP_TARGET_SR = 24000           # 24 kHz mono WAV keeps files compact while covering 0-12 kHz
-HIGHPASS_HZ = 200                # Suppress low wind/traffic rumble (<200 Hz)
+TOP_N_CLIPS_PER_SPECIES = 3  # Audio + spectrogram cards generated per species
+CLIP_PADDING_SEC = 1.0  # Extra context seconds before/after BirdNET's 3 s window
+CLIP_TARGET_SR = 24000  # 24 kHz mono WAV keeps files compact while covering 0-12 kHz
+HIGHPASS_HZ = 200  # Suppress low wind/traffic rumble (<200 Hz)
 SPEC_FREQ_MIN_HZ = 150
 SPEC_FREQ_MAX_HZ = 8000
-SPEC_LOW_FREQ_MAX_HZ = 3000      # Auto-zoom for owls, doves, loons, etc.
+SPEC_LOW_FREQ_MAX_HZ = 3000  # Auto-zoom for owls, doves, loons, etc.
 SPEC_DYNAMIC_RANGE_DB = 55
 SPEC_CMAP = "viridis"
 SPEC_DPI = 95
@@ -83,7 +95,7 @@ AVIAN_VISITORS_BASE_URL = (
 )
 BIRD_MAX_DIM_PX = 380
 BIRD_WEBP_QUALITY = 84
-MASK_GRID_WIDTH = 32   # Downsampled alpha-mask width for fast JS spiral packing
+MASK_GRID_WIDTH = 32  # Downsampled alpha-mask width for fast JS spiral packing
 
 # Optional per-species body mass overrides (grams); primary source is BIRD_MASSES_CSV (AVONET, ~11,784 species)
 BIRD_MASS_G = {}
@@ -125,7 +137,17 @@ def lookup_bird_mass(common_name, sci_name, avonet_masses):
             return avonet_masses[old_n], True
     return DEFAULT_BIRD_MASS_G, False
 
-_LOW_FREQ_KEYWORDS = ("owl", "dove", "pigeon", "loon", "bittern", "grouse", "rail", "turkey")
+
+_LOW_FREQ_KEYWORDS = (
+    "owl",
+    "dove",
+    "pigeon",
+    "loon",
+    "bittern",
+    "grouse",
+    "rail",
+    "turkey",
+)
 _AUDIOMOTH_ICMT_RE = re.compile(
     r"Recorded at (\d{2}:\d{2}:\d{2} \d{2}/\d{2}/\d{4}) \(([^)]+)\) "
     r"by AudioMoth (\w+) at ([^ ]+) gain while battery was ([0-9.]+)V "
@@ -170,18 +192,19 @@ def compute_solar_times_local(day_date, lat, lon, tz):
     tz_offset_min = (noon_dt.utcoffset() or timedelta(0)).total_seconds() / 60.0
 
     def _event_pair(zenith_deg):
-        cos_ha = (
-            math.cos(math.radians(zenith_deg)) / (math.cos(lat_rad) * math.cos(decl))
-            - math.tan(lat_rad) * math.tan(decl)
-        )
+        cos_ha = math.cos(math.radians(zenith_deg)) / (
+            math.cos(lat_rad) * math.cos(decl)
+        ) - math.tan(lat_rad) * math.tan(decl)
         cos_ha = max(-1.0, min(1.0, cos_ha))
         ha_deg = math.degrees(math.acos(cos_ha))
         rise_min = 720.0 - 4.0 * (lon + ha_deg) - eqtime + tz_offset_min
         set_min = 720.0 - 4.0 * (lon - ha_deg) - eqtime + tz_offset_min
-        return round(max(0.0, min(24.0, rise_min / 60.0)), 3), round(max(0.0, min(24.0, set_min / 60.0)), 3)
+        return round(max(0.0, min(24.0, rise_min / 60.0)), 3), round(
+            max(0.0, min(24.0, set_min / 60.0)), 3
+        )
 
-    dawn, dusk = _event_pair(96.0)        # Civil twilight (-6 deg)
-    sunrise, sunset = _event_pair(90.833) # Standard refraction sunrise/sunset
+    dawn, dusk = _event_pair(96.0)  # Civil twilight (-6 deg)
+    sunrise, sunset = _event_pair(90.833)  # Standard refraction sunrise/sunset
     return [dawn, sunrise, sunset, dusk]
 
 
@@ -199,19 +222,27 @@ def load_avian_bundle_index(bundle_id=AVIAN_BUNDLE_ID):
 
     if manifest is None:
         try:
-            req = urllib.request.Request(AVIAN_CATALOG_URL, headers={"User-Agent": "AudioMothDashboard/1.0"})
+            req = urllib.request.Request(
+                AVIAN_CATALOG_URL, headers={"User-Agent": "AudioMothDashboard/1.0"}
+            )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 catalog = json.loads(resp.read().decode())
-            pack = next((p for p in catalog.get("packs", []) if p.get("id") == bundle_id), None)
+            pack = next(
+                (p for p in catalog.get("packs", []) if p.get("id") == bundle_id), None
+            )
             if pack:
                 man_url = pack["manifest"]["url"]
-                req2 = urllib.request.Request(man_url, headers={"User-Agent": "AudioMothDashboard/1.0"})
+                req2 = urllib.request.Request(
+                    man_url, headers={"User-Agent": "AudioMothDashboard/1.0"}
+                )
                 with urllib.request.urlopen(req2, timeout=20) as resp2:
                     manifest = json.loads(resp2.read().decode())
                 with open(cache_path, "w", encoding="utf-8") as f:
                     json.dump(manifest, f)
         except Exception as e:
-            print(f"    Note: could not load bundle manifest '{bundle_id}' ({e}); using repo fallback.")
+            print(
+                f"    Note: could not load bundle manifest '{bundle_id}' ({e}); using repo fallback."
+            )
             return {}
 
     index = {}
@@ -222,7 +253,9 @@ def load_avian_bundle_index(bundle_id=AVIAN_BUNDLE_ID):
             continue
         entry = {}
         for pose_id in ("perched", "flight"):
-            hit = next((p for p in poses if p.get("id") == pose_id and p.get("sha256")), None)
+            hit = next(
+                (p for p in poses if p.get("id") == pose_id and p.get("sha256")), None
+            )
             if hit:
                 entry[pose_id] = hit["sha256"]
         if "perched" not in entry and poses[0].get("sha256"):
@@ -284,7 +317,9 @@ def _fetch_pose_png(candidates, pose_id, bundle_index):
         dst = os.path.join(ILLUSTRATIONS_CACHE_DIR, f"{slug}{suffix}.png")
         for url in urls:
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "AudioMothDashboard/1.0"})
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": "AudioMothDashboard/1.0"}
+                )
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     blob = resp.read()
                 if blob:
@@ -350,7 +385,11 @@ def parse_utc_offset(tz_label):
 def parse_audiomoth_filename(filename, src_tz=timezone.utc):
     stem = os.path.splitext(os.path.basename(filename))[0]
     try:
-        return datetime.strptime(stem, "%Y%m%d_%H%M%S").replace(tzinfo=src_tz).astimezone(TIME_ZONE)
+        return (
+            datetime.strptime(stem, "%Y%m%d_%H%M%S")
+            .replace(tzinfo=src_tz)
+            .astimezone(TIME_ZONE)
+        )
     except ValueError:
         return None
 
@@ -370,11 +409,15 @@ def extract_icmt_comment(file_path):
                 if list_data[:4] == b"INFO":
                     pos = 4
                     while pos + 8 <= len(list_data):
-                        sub_id = list_data[pos:pos + 4]
-                        sub_size = struct.unpack("<I", list_data[pos + 4:pos + 8])[0]
-                        sub_body = list_data[pos + 8:pos + 8 + sub_size]
+                        sub_id = list_data[pos : pos + 4]
+                        sub_size = struct.unpack("<I", list_data[pos + 4 : pos + 8])[0]
+                        sub_body = list_data[pos + 8 : pos + 8 + sub_size]
                         if sub_id == b"ICMT":
-                            return sub_body.rstrip(b"\x00").decode("ascii", errors="replace").strip()
+                            return (
+                                sub_body.rstrip(b"\x00")
+                                .decode("ascii", errors="replace")
+                                .strip()
+                            )
                         pos += 8 + sub_size + (sub_size % 2)
                 if chunk_size % 2:
                     f.seek(1, os.SEEK_CUR)
@@ -403,18 +446,24 @@ def scan_inventory(audio_dir):
         ts = parse_audiomoth_filename(fp, src_tz=src_tz)
         if ts is None and m:
             try:
-                ts = datetime.strptime(m.group(1), "%H:%M:%S %d/%m/%Y").replace(tzinfo=src_tz).astimezone(TIME_ZONE)
+                ts = (
+                    datetime.strptime(m.group(1), "%H:%M:%S %d/%m/%Y")
+                    .replace(tzinfo=src_tz)
+                    .astimezone(TIME_ZONE)
+                )
             except ValueError:
                 pass
 
-        rows.append({
-            "file_name": os.path.basename(fp),
-            "file_path": fp,
-            "duration_sec": dur,
-            "timestamp": ts,
-            "hour": ts.hour if ts is not None else np.nan,
-            "eligible": dur >= MIN_DURATION_SEC,
-        })
+        rows.append(
+            {
+                "file_name": os.path.basename(fp),
+                "file_path": fp,
+                "duration_sec": dur,
+                "timestamp": ts,
+                "hour": ts.hour if ts is not None else np.nan,
+                "eligible": dur >= MIN_DURATION_SEC,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -460,11 +509,18 @@ def save_compact_wav(out_path, samples, sr, target_sr=CLIP_TARGET_SR):
         wf.writeframes(pcm.tobytes())
 
 
-def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end, f_min, f_max, title):
+def save_spectrogram_png(
+    out_path, samples, sr, time_offset, det_start, det_end, f_min, f_max, title
+):
     nperseg = min(1024, len(samples))
     noverlap = int(nperseg * 0.75)
     freqs, times, Sxx = scipy_spectrogram(
-        samples, fs=sr, window="hann", nperseg=nperseg, noverlap=noverlap, scaling="density"
+        samples,
+        fs=sr,
+        window="hann",
+        nperseg=nperseg,
+        noverlap=noverlap,
+        scaling="density",
     )
     Sxx_db = 10.0 * np.log10(np.maximum(Sxx, np.finfo(float).tiny))
     f_mask = (freqs >= f_min) & (freqs <= f_max)
@@ -474,10 +530,22 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
 
     fig, ax = plt.subplots(figsize=(8.8, 2.35))
     pcm = ax.pcolormesh(
-        times + time_offset, freqs[f_mask], vis_db,
-        shading="auto", cmap=SPEC_CMAP, vmin=vmin, vmax=vmax,
+        times + time_offset,
+        freqs[f_mask],
+        vis_db,
+        shading="auto",
+        cmap=SPEC_CMAP,
+        vmin=vmin,
+        vmax=vmax,
     )
-    ax.axvline(det_start, color="white", linestyle="--", linewidth=1.3, alpha=0.95, label="BirdNET window")
+    ax.axvline(
+        det_start,
+        color="white",
+        linestyle="--",
+        linewidth=1.3,
+        alpha=0.95,
+        label="BirdNET window",
+    )
     ax.axvline(det_end, color="white", linestyle="--", linewidth=1.3, alpha=0.95)
     ax.set_xlim(time_offset, time_offset + len(samples) / sr)
     ax.set_ylim(f_min, f_max)
@@ -505,7 +573,9 @@ def save_spectrogram_png(out_path, samples, sr, time_offset, det_start, det_end,
         "t": round(((full_y1 - ax_in.y1) / full_h) * 100.0, 2),
         "b": round(((full_y1 - ax_in.y0) / full_h) * 100.0, 2),
     }
-    fig.savefig(out_path, format="png", dpi=SPEC_DPI, bbox_inches="tight", pad_inches=pad_in)
+    fig.savefig(
+        out_path, format="png", dpi=SPEC_DPI, bbox_inches="tight", pad_inches=pad_in
+    )
     plt.close(fig)
     return plot_box
 
@@ -1849,7 +1919,9 @@ def main():
     det_df = det_df.merge(meta_cols, on="file_name", how="left")
 
     det_df = det_df[det_df["confidence"] >= EXPORT_MIN_CONFIDENCE].copy()
-    det_df = det_df[~det_df["common_name"].str.lower().isin({c.lower() for c in NOISE_CATEGORIES})].copy()
+    det_df = det_df[
+        ~det_df["common_name"].str.lower().isin({c.lower() for c in NOISE_CATEGORIES})
+    ].copy()
 
     if os.path.exists(EBIRD_CHECKLIST_JSON):
         with open(EBIRD_CHECKLIST_JSON, "r", encoding="utf-8") as f:
@@ -1862,9 +1934,13 @@ def main():
             .replace(SCIENTIFIC_NAME_ALIASES)
         )
         det_df = det_df[sci_norm.isin(expected_sci)].copy()
-        print(f"    Applied eBird checklist ({len(expected_sci)} species + {len(SCIENTIFIC_NAME_ALIASES)} alias).")
+        print(
+            f"    Applied eBird checklist ({len(expected_sci)} species + {len(SCIENTIFIC_NAME_ALIASES)} alias)."
+        )
     else:
-        print(f"    Note: {EBIRD_CHECKLIST_JSON} not found; skipping eBird checklist filter.")
+        print(
+            f"    Note: {EBIRD_CHECKLIST_JSON} not found; skipping eBird checklist filter."
+        )
 
     det_df = det_df.dropna(subset=["hour"]).copy()
     det_df["hour"] = det_df["hour"].astype(int)
@@ -1877,25 +1953,43 @@ def main():
             for _, r in rej_df.iterrows():
                 fn = str(r.get("file_name", "")).strip()
                 st = round(float(r.get("start_time", -1)), 2)
-                cn = str(r.get("common_name", "") if pd.notna(r.get("common_name")) else "").strip().lower()
+                cn = (
+                    str(
+                        r.get("common_name", "")
+                        if pd.notna(r.get("common_name"))
+                        else ""
+                    )
+                    .strip()
+                    .lower()
+                )
                 if cn:
                     exact_keys.add((fn, st, cn))
                 else:
                     seg_keys.add((fn, st))
             rej_mask = det_df.apply(
                 lambda r: (
-                    (str(r["file_name"]).strip(), round(float(r["start_time"]), 2), str(r["common_name"]).strip().lower()) in exact_keys
-                    or (str(r["file_name"]).strip(), round(float(r["start_time"]), 2)) in seg_keys
+                    (
+                        str(r["file_name"]).strip(),
+                        round(float(r["start_time"]), 2),
+                        str(r["common_name"]).strip().lower(),
+                    )
+                    in exact_keys
+                    or (str(r["file_name"]).strip(), round(float(r["start_time"]), 2))
+                    in seg_keys
                 ),
                 axis=1,
             )
             n_rej = int(rej_mask.sum())
             if n_rej > 0:
-                print(f"    Excluded {n_rej} manually rejected detection(s) from {REJECTED_CSV}.")
+                print(
+                    f"    Excluded {n_rej} manually rejected detection(s) from {REJECTED_CSV}."
+                )
             det_df = det_df[~rej_mask].copy()
 
     n_sp = det_df["common_name"].nunique()
-    print(f"    Exporting {len(det_df)} detections across {n_sp} species (conf >= {EXPORT_MIN_CONFIDENCE:.2f}).")
+    print(
+        f"    Exporting {len(det_df)} detections across {n_sp} species (conf >= {EXPORT_MIN_CONFIDENCE:.2f})."
+    )
 
     # Clean & prepare docs/
     clips_dir = os.path.join(OUT_DIR, "clips")
@@ -1907,7 +2001,9 @@ def main():
         os.makedirs(sub, exist_ok=True)
     open(os.path.join(OUT_DIR, ".nojekyll"), "w").close()
 
-    print(f"3/4 Generating compact clips ({CLIP_TARGET_SR} Hz) & zoomed spectrograms...")
+    print(
+        f"3/4 Generating compact clips ({CLIP_TARGET_SR} Hz) & zoomed spectrograms..."
+    )
     top_clips_df = (
         det_df.sort_values("confidence", ascending=False)
         .groupby("common_name", as_index=False, group_keys=False)
@@ -1923,7 +2019,11 @@ def main():
         det_end = float(row["end_time"])
         ts = row["timestamp"]
         if pd.notna(ts):
-            local_ts = ts.astimezone(TIME_ZONE) if ts.tzinfo is not None else ts.replace(tzinfo=TIME_ZONE)
+            local_ts = (
+                ts.astimezone(TIME_ZONE)
+                if ts.tzinfo is not None
+                else ts.replace(tzinfo=TIME_ZONE)
+            )
             det_local_ts = local_ts + timedelta(seconds=det_start)
             when_str = det_local_ts.strftime("%b %d, %I:%M:%S %p %Z")
             local_stem = local_ts.strftime("%Y%m%d_%H%M%S")
@@ -1953,21 +2053,28 @@ def main():
         save_compact_wav(os.path.join(OUT_DIR, wav_rel), clean_samples, sr)
         plot_box = save_spectrogram_png(
             os.path.join(OUT_DIR, png_rel),
-            clean_samples, sr, clip_start, det_start, det_end,
-            SPEC_FREQ_MIN_HZ, f_max,
+            clean_samples,
+            sr,
+            clip_start,
+            det_start,
+            det_end,
+            SPEC_FREQ_MIN_HZ,
+            f_max,
             f"{sp_name} ({conf:.2f}) — {title_when} — {SPEC_FREQ_MIN_HZ}–{f_max} Hz, HP {HIGHPASS_HZ} Hz",
         )
-        clips_by_sp.setdefault(sp_name, []).append({
-            "conf": round(conf, 4),
-            "file": file_name,
-            "when": when_str,
-            "win_start": round(det_start, 2),
-            "win_end": round(det_end, 2),
-            "dur": round(len(clean_samples) / sr, 3),
-            "box": plot_box,
-            "audio": wav_rel,
-            "spec": png_rel,
-        })
+        clips_by_sp.setdefault(sp_name, []).append(
+            {
+                "conf": round(conf, 4),
+                "file": file_name,
+                "when": when_str,
+                "win_start": round(det_start, 2),
+                "win_end": round(det_end, 2),
+                "dur": round(len(clean_samples) / sr, 3),
+                "box": plot_box,
+                "audio": wav_rel,
+                "spec": png_rel,
+            }
+        )
         clip_count += 1
 
     # Compact detection payload for live JS filtering
@@ -1983,18 +2090,27 @@ def main():
 
     ts_min = eligible_df["timestamp"].min()
     ts_max = eligible_df["timestamp"].max()
-    tz_names = list(dict.fromkeys(
-        ts.tzname() for ts in eligible_df["timestamp"].dropna()
-        if ts.tzinfo is not None and ts.tzname()
-    ))
+    tz_names = list(
+        dict.fromkeys(
+            ts.tzname()
+            for ts in eligible_df["timestamp"].dropna()
+            if ts.tzinfo is not None and ts.tzname()
+        )
+    )
     tz_label = "/".join(tz_names) if tz_names else str(TIME_ZONE)
-    span_str = f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}" if pd.notna(ts_min) else "Unknown dates"
+    span_str = (
+        f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}"
+        if pd.notna(ts_min)
+        else "Unknown dates"
+    )
     sun_by_date = {}
     if SITE_APPROX_COORDS:
         s_lat, s_lon = SITE_APPROX_COORDS
         rec_dates = sorted({ts.date() for ts in eligible_df["timestamp"].dropna()})
         for d in rec_dates:
-            sun_by_date[d.isoformat()] = compute_solar_times_local(d, s_lat, s_lon, TIME_ZONE)
+            sun_by_date[d.isoformat()] = compute_solar_times_local(
+                d, s_lat, s_lon, TIME_ZONE
+            )
     birds_map = {}
     if ENABLE_BIRD_COLLAGE:
         print(f"3b/4 Fetching & optimizing illustrations ({AVIAN_BUNDLE_ID})...")
@@ -2021,16 +2137,25 @@ def main():
                 missing_art.append(sp)
         print(f"    Illustrated {len(birds_map)}/{len(sp_sci_pairs)} species.")
         if missing_art:
-            print(f"    Not in AvianVisitors repo ({len(missing_art)}): {', '.join(missing_art)}")
+            print(
+                f"    Not in AvianVisitors repo ({len(missing_art)}): {', '.join(missing_art)}"
+            )
         if missing_mass:
-            print(f"    Warning: missing body mass ({len(missing_mass)}, using {DEFAULT_BIRD_MASS_G:g}g): {', '.join(missing_mass)}")
-
+            print(
+                f"    Warning: missing body mass ({len(missing_mass)}, using {DEFAULT_BIRD_MASS_G:g}g): {', '.join(missing_mass)}"
+            )
 
     verified_species = []
     if os.path.exists(VERIFIED_SPECIES_CSV):
         ver_df = pd.read_csv(VERIFIED_SPECIES_CSV)
         if "common_name" in ver_df.columns:
-            verified_species = sorted({str(x).strip() for x in ver_df["common_name"].dropna() if str(x).strip()})
+            verified_species = sorted(
+                {
+                    str(x).strip()
+                    for x in ver_df["common_name"].dropna()
+                    if str(x).strip()
+                }
+            )
 
     payload = {
         "meta": {
@@ -2052,8 +2177,7 @@ def main():
 
     print("4/4 Writing docs/index.html...")
     html_out = (
-        HTML_TEMPLATE
-        .replace("__SITE_TITLE__", SITE_TITLE)
+        HTML_TEMPLATE.replace("__SITE_TITLE__", SITE_TITLE)
         .replace("__SITE_LOCATION_LABEL__", SITE_LOCATION_LABEL)
         .replace("__SITE_SUBTITLE__", SITE_SUBTITLE)
         .replace("__HIGHPASS_HZ__", str(HIGHPASS_HZ))
@@ -2067,7 +2191,9 @@ def main():
         for root, _, files in os.walk(OUT_DIR)
         for fn in files
     )
-    print(f"Done! Generated {OUT_DIR}/ ({clip_count} clip+spectrogram pairs, {total_bytes / (1024 * 1024):.2f} MB total).")
+    print(
+        f"Done! Generated {OUT_DIR}/ ({clip_count} clip+spectrogram pairs, {total_bytes / (1024 * 1024):.2f} MB total)."
+    )
 
 
 if __name__ == "__main__":

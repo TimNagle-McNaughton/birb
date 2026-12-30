@@ -99,7 +99,9 @@ def _parse_utc_offset(tz_label):
     if not m:
         return timezone.utc
     sign = 1 if m.group(1) == "+" else -1
-    return timezone(sign * timedelta(hours=int(m.group(2)), minutes=int(m.group(3) or 0)))
+    return timezone(
+        sign * timedelta(hours=int(m.group(2)), minutes=int(m.group(3) or 0))
+    )
 
 
 def extract_audiomoth_battery_info(file_path, duration_sec=0.0):
@@ -119,11 +121,15 @@ def extract_audiomoth_battery_info(file_path, duration_sec=0.0):
                         if data[:4] == b"INFO":
                             pos = 4
                             while pos + 8 <= len(data):
-                                sid = data[pos:pos + 4]
-                                ssz = struct.unpack("<I", data[pos + 4:pos + 8])[0]
-                                sb = data[pos + 8:pos + 8 + ssz]
+                                sid = data[pos : pos + 4]
+                                ssz = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
+                                sb = data[pos + 8 : pos + 8 + ssz]
                                 if sid == b"ICMT":
-                                    comment = sb.rstrip(b"\x00").decode("ascii", errors="replace").strip()
+                                    comment = (
+                                        sb.rstrip(b"\x00")
+                                        .decode("ascii", errors="replace")
+                                        .strip()
+                                    )
                                     break
                                 pos += 8 + ssz + (ssz % 2)
                         break
@@ -139,9 +145,11 @@ def extract_audiomoth_battery_info(file_path, duration_sec=0.0):
         return None
     ts_str, tz_str, _dev, _gain, volt_s, temp_s, tail = m.groups()
     try:
-        ts_utc = datetime.strptime(ts_str, "%H:%M:%S %d/%m/%Y").replace(
-            tzinfo=_parse_utc_offset(tz_str)
-        ).astimezone(timezone.utc)
+        ts_utc = (
+            datetime.strptime(ts_str, "%H:%M:%S %d/%m/%Y")
+            .replace(tzinfo=_parse_utc_offset(tz_str))
+            .astimezone(timezone.utc)
+        )
     except ValueError:
         return None
     return {
@@ -158,7 +166,11 @@ def assess_battery_health(records, battery_type=DEFAULT_BATTERY_TYPE):
     """Evaluate current battery set health using chronological WAV ICMT telemetry."""
     btype = battery_type.lower().strip()
     preset = BATTERY_PRESETS.get(btype, BATTERY_PRESETS["alkaline"])
-    valid = [r for r in records if r and r.get("ts") is not None and r.get("battery_v") is not None]
+    valid = [
+        r
+        for r in records
+        if r and r.get("ts") is not None and r.get("battery_v") is not None
+    ]
     if not valid:
         return None
     valid.sort(key=lambda r: r["ts"])
@@ -170,7 +182,9 @@ def assess_battery_health(records, battery_type=DEFAULT_BATTERY_TYPE):
         v = valid[i]["battery_v"]
         if v < running_min:
             running_min = v
-        elif (v - running_min) >= preset["swap_jump_v"] and v >= (preset["warn_v"] + 0.25):
+        elif (v - running_min) >= preset["swap_jump_v"] and v >= (
+            preset["warn_v"] + 0.25
+        ):
             cycle_start = i
             running_min = v
 
@@ -231,12 +245,14 @@ def assess_battery_health(records, battery_type=DEFAULT_BATTERY_TYPE):
 def _enable_ansi_colors():
     """Enable VT100 ANSI colors on Windows console; return True if supported."""
     import sys
+
     if not sys.stdout.isatty():
         return False
     if os.name != "nt":
         return True
     try:
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_uint32()
@@ -245,7 +261,11 @@ def _enable_ansi_colors():
         ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
         if mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING:
             return True
-        return bool(kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        return bool(
+            kernel32.SetConsoleMode(
+                handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            )
+        )
     except Exception:
         return False
 
@@ -269,7 +289,9 @@ def print_battery_report(health):
     )
     border = "=" * 74
     print(f"\n{c}{border}")
-    print(f" BATTERY [{health['level']}]: {health['advice']} ({health['preset_label']})")
+    print(
+        f" BATTERY [{health['level']}]: {health['advice']} ({health['preset_label']})"
+    )
     print(
         f"   Latest: {health['latest_v']:.1f}V | 24h min: {health['min_24h_v']:.1f}V "
         f"(coldest {health['min_24h_temp']:.1f}C) | warn <= {health['warn_v']:.2f}V, crit <= {health['crit_v']:.2f}V"
@@ -296,7 +318,11 @@ def get_wav_duration_sec(file_path):
 def read_wav_if_pcm16_48k_mono(file_path):
     """Fast stdlib loader for native AudioMoth 48 kHz mono 16-bit PCM WAVs."""
     with wave.open(file_path, "rb") as wf:
-        if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 48000:
+        if (
+            wf.getnchannels() == 1
+            and wf.getsampwidth() == 2
+            and wf.getframerate() == 48000
+        ):
             raw = wf.readframes(wf.getnframes())
             samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
             return samples, 48000
@@ -396,7 +422,9 @@ def _flush_cache(
 def main():
     default_workers = max(1, min((os.cpu_count() or 2) - 2, 16))
 
-    parser = argparse.ArgumentParser(description="Parallel BirdNET inference for AudioMoth WAVs")
+    parser = argparse.ArgumentParser(
+        description="Parallel BirdNET inference for AudioMoth WAVs"
+    )
     parser.add_argument("--audio-path", default=DEFAULT_AUDIO_PATH)
     parser.add_argument("--results-csv", default=DEFAULT_RESULTS_CSV)
     parser.add_argument("--processed-log", default=DEFAULT_PROCESSED_LOG_CSV)
@@ -406,15 +434,24 @@ def main():
     parser.add_argument("--min-duration", type=float, default=DEFAULT_MIN_DURATION_SEC)
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--save-every", type=int, default=DEFAULT_SAVE_EVERY)
-    parser.add_argument("--location-filter", action="store_true",
-                        help="Enable BirdNET built-in lat/lon/date species filtering (off by default)")
-    parser.add_argument("--battery-type", choices=sorted(BATTERY_PRESETS.keys()), default=DEFAULT_BATTERY_TYPE,
-                        help="Battery chemistry for low-battery alerts (default: %(default)s)")
+    parser.add_argument(
+        "--location-filter",
+        action="store_true",
+        help="Enable BirdNET built-in lat/lon/date species filtering (off by default)",
+    )
+    parser.add_argument(
+        "--battery-type",
+        choices=sorted(BATTERY_PRESETS.keys()),
+        default=DEFAULT_BATTERY_TYPE,
+        help="Battery chemistry for low-battery alerts (default: %(default)s)",
+    )
     parser.add_argument("--reprocess", action="store_true")
     args = parser.parse_args()
 
     if not os.path.isdir(args.audio_path):
-        raise FileNotFoundError(f"Audio folder not found: {os.path.abspath(args.audio_path)}")
+        raise FileNotFoundError(
+            f"Audio folder not found: {os.path.abspath(args.audio_path)}"
+        )
 
     audio_files = sorted(glob.glob(os.path.join(args.audio_path, "*.[wW][aA][vV]")))
     eligible = []
@@ -432,13 +469,17 @@ def main():
         dt = parse_audiomoth_filename(fname)
         eligible.append((fp, fname, dt.isoformat() if dt else None))
 
-    battery_health = assess_battery_health(battery_records, battery_type=args.battery_type)
+    battery_health = assess_battery_health(
+        battery_records, battery_type=args.battery_type
+    )
 
     if args.reprocess:
         processed_df = pd.DataFrame(columns=["file_name", "num_detections", "status"])
         detections_df = pd.DataFrame(columns=DETECTION_COLS)
     else:
-        processed_df = _load_or_empty(args.processed_log, ["file_name", "num_detections", "status"])
+        processed_df = _load_or_empty(
+            args.processed_log, ["file_name", "num_detections", "status"]
+        )
         detections_df = _load_or_empty(args.results_csv, DETECTION_COLS)
 
     already_done = set(processed_df.loc[processed_df["status"] == "ok", "file_name"])
@@ -485,7 +526,11 @@ def main():
                     new_detections.extend(rows)
                     total_dets_new += len(rows)
                     new_processed.append(
-                        {"file_name": fname, "num_detections": len(rows), "status": "ok"}
+                        {
+                            "file_name": fname,
+                            "num_detections": len(rows),
+                            "status": "ok",
+                        }
                     )
                     print(
                         f"[{completed}/{len(pending)}] {fname}: "
