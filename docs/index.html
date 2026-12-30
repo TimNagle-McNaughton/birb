@@ -84,6 +84,16 @@
     gap: 8px;
   }
   .card h2 .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+  .sec-link {
+    color: var(--muted);
+    text-decoration: none;
+    opacity: 0.42;
+    margin-left: 5px;
+    font-weight: 600;
+    transition: opacity 0.12s ease, color 0.12s ease;
+  }
+  .sec-link:hover { opacity: 1; color: var(--accent); }
+  .card[id] { scroll-margin-top: 12px; }
 
   .controls {
     display: grid;
@@ -426,9 +436,9 @@
     <div class="updated" id="meta-line"></div>
   </header>
 
-  <section class="card" id="collage-section">
+  <section class="card" id="collage">
     <h2>
-      <span>Detected Birds Collage <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
+      <span>Detected Birds Collage<a class="sec-link" href="#collage" data-sec="collage" title="Direct link to collage">#</a> <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
       <span class="collage-controls">
         <button id="pose-perched" class="active" type="button">Perched</button>
         <button id="pose-flight" type="button">In Flight</button>
@@ -471,9 +481,9 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="frequency">
     <h2>
-      <span>Detection Frequency <span class="hint" id="bar-hint">Log scale &middot; click a bar to filter</span></span>
+      <span>Detection Frequency<a class="sec-link" href="#frequency" data-sec="frequency" title="Direct link to detection frequency">#</a> <span class="hint" id="bar-hint">Log scale &middot; click a bar to filter</span></span>
       <span class="collage-controls">
         <button id="scale-log" class="active" type="button">Log</button>
         <button id="scale-linear" type="button">Linear</button>
@@ -482,8 +492,8 @@
     <div class="bars" id="bar-chart"></div>
   </section>
 
-  <section class="card">
-    <h2>Hourly Call Rate <span class="hint" id="hm-subtitle">Color = detections per recorded hour &middot; Number = raw count</span></h2>
+  <section class="card" id="hourly">
+    <h2><span>Hourly Call Rate<a class="sec-link" href="#hourly" data-sec="hourly" title="Direct link to hourly call rate">#</a></span> <span class="hint" id="hm-subtitle">Color = detections per recorded hour &middot; Number = raw count</span></h2>
     <div class="hm-scroll">
       <div class="hm-daylight" id="hm-daylight"></div>
       <div class="hm-grid" id="hm-grid"></div>
@@ -501,9 +511,9 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="clips">
     <h2>
-      <span>Species Clips &amp; Spectrograms <span class="hint" id="sp-summary"></span></span>
+      <span>Species Clips &amp; Spectrograms<a class="sec-link" href="#clips" data-sec="clips" title="Direct link to recordings">#</a> <span class="hint" id="sp-summary"></span></span>
       <span class="collage-controls">
         <button id="btn-expand" type="button">Expand all</button>
         <button id="btn-collapse" type="button">Collapse all</button>
@@ -534,6 +544,8 @@ const scaleLinearBtn = document.getElementById("scale-linear");
 let collageView = "collage";
 let birdPose = "perched";
 let barScale = "log";
+let activeSection = "";
+const VALID_SECTIONS = new Set(["collage", "frequency", "hourly", "clips"]);
 
 function hashSeed(str) {
   let h = 2166136261;
@@ -747,7 +759,7 @@ function packSpiralCollage(items, canvasW, canvasH) {
 }
 
 function renderCollage(allSpStatsAtConf, spFilter) {
-  const section = document.getElementById("collage-section");
+  const section = document.getElementById("collage");
   const wrap = document.getElementById("collage-wrap");
   const note = document.getElementById("collage-note");
   const birds = DATA.birds || {};
@@ -1035,7 +1047,15 @@ function syncHashState() {
   if (birdPose !== "perched") params.set("pose", birdPose);
   if (barScale !== "log") params.set("scale", barScale);
   const str = params.toString();
-  const nextHash = str ? `#${str}` : "";
+  let nextHash = "";
+  if (activeSection && !str) {
+    nextHash = `#${activeSection}`;
+  } else if (activeSection && str) {
+    params.set("section", activeSection);
+    nextHash = `#${params.toString()}`;
+  } else if (str) {
+    nextHash = `#${str}`;
+  }
   if (window.location.hash !== nextHash) {
     history.replaceState(null, "", nextHash || (window.location.pathname + window.location.search));
   }
@@ -1043,7 +1063,16 @@ function syncHashState() {
 
 function applyHashState() {
   const raw = window.location.hash.replace(/^#/, "");
-  const params = new URLSearchParams(raw);
+  if (VALID_SECTIONS.has(raw)) {
+    activeSection = raw;
+  }
+  const params = new URLSearchParams(VALID_SECTIONS.has(raw) ? "" : raw);
+  const secParam = params.get("section");
+  if (secParam && VALID_SECTIONS.has(secParam)) {
+    activeSection = secParam;
+  } else if (!VALID_SECTIONS.has(raw)) {
+    activeSection = "";
+  }
   const conf = parseFloat(params.get("conf"));
   if (Number.isFinite(conf)) {
     const clamped = Math.max(DATA.meta.min_conf, Math.min(0.98, conf));
@@ -1243,15 +1272,33 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   barScale = "log";
   scaleLogBtn.classList.add("active");
   scaleLinearBtn.classList.remove("active");
+  activeSection = "";
   render();
+});
+document.querySelectorAll(".sec-link").forEach(a => {
+  a.addEventListener("click", ev => {
+    ev.preventDefault();
+    activeSection = a.dataset.sec || "";
+    syncHashState();
+    const target = document.getElementById(activeSection);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 });
 window.addEventListener("hashchange", () => {
   applyHashState();
   render();
+  if (activeSection) {
+    const target = document.getElementById(activeSection);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 });
 
 applyHashState();
 render();
+if (activeSection) {
+  const target = document.getElementById(activeSection);
+  if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+}
 </script>
 </body>
 </html>
