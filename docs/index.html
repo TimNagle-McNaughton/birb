@@ -327,12 +327,20 @@
     position: relative;
     width: 100%;
     min-height: 360px;
-    background:
-      radial-gradient(ellipse at 50% 45%, #fbf7ee 0%, #f3ecdc 70%, #e9e0cb 100%);
+    background: #f5efe2;
     border: 1px solid #d5cab2;
-    box-shadow: inset 0 0 0 5px #f7f1e4, inset 0 0 0 6px rgba(122, 108, 84, 0.28);
     border-radius: 10px;
     overflow: hidden;
+  }
+  .collage-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+    z-index: 0;
+    display: block;
   }
   .collage-bird {
     position: absolute;
@@ -790,7 +798,16 @@ function renderCollage(allSpStatsAtConf, spFilter) {
         <img loading="lazy" src="${esc(birdSrc(s.meta))}" alt="${esc(s.sp)}" style="transform:${flip}">
       </button>`;
     }).join("");
-    wrap.innerHTML = `<div class="collage-canvas" style="aspect-ratio:${virtualW}/${virtualH};min-height:0">${itemsHtml}<div class="collage-tip" id="collage-tip"></div></div>`;
+    const paperSvg = "data:image/svg+xml," + encodeURIComponent(
+      `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 540' preserveAspectRatio='none'>` +
+      `<defs><radialGradient id='g' cx='50%' cy='45%' r='70%'>` +
+      `<stop offset='0%' stop-color='#fbf7ee'/><stop offset='70%' stop-color='#f3ecdc'/><stop offset='100%' stop-color='#e9e0cb'/>` +
+      `</radialGradient></defs>` +
+      `<rect width='960' height='540' fill='url(#g)'/>` +
+      `<rect x='7' y='7' width='946' height='526' rx='7' fill='none' stroke='#7a6c54' stroke-opacity='0.32' stroke-width='1.5'/>` +
+      `</svg>`
+    );
+    wrap.innerHTML = `<div class="collage-canvas" style="aspect-ratio:${virtualW}/${virtualH};min-height:0"><img class="collage-bg" src="${paperSvg}" alt="">${itemsHtml}<div class="collage-tip" id="collage-tip"></div></div>`;
     const tip = document.getElementById("collage-tip");
     wrap.querySelectorAll(".collage-bird").forEach(el => {
       el.addEventListener("mouseenter", () => { tip.textContent = el.dataset.tip; tip.classList.add("show"); });
