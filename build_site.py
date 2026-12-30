@@ -1983,7 +1983,11 @@ def main():
 
     ts_min = eligible_df["timestamp"].min()
     ts_max = eligible_df["timestamp"].max()
-    tz_label = ts_max.tzname() if (pd.notna(ts_max) and ts_max.tzinfo is not None) else str(TIME_ZONE)
+    tz_names = list(dict.fromkeys(
+        ts.tzname() for ts in eligible_df["timestamp"].dropna()
+        if ts.tzinfo is not None and ts.tzname()
+    ))
+    tz_label = "/".join(tz_names) if tz_names else str(TIME_ZONE)
     span_str = f"{ts_min.strftime('%b %d')}–{ts_max.strftime('%b %d, %Y')}" if pd.notna(ts_min) else "Unknown dates"
     sun_by_date = {}
     if SITE_APPROX_COORDS:
