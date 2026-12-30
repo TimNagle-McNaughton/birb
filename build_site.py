@@ -43,6 +43,7 @@ AUDIO_PATH = "./recordings"
 RESULTS_CSV = "./detections_cache.csv"
 REJECTED_CSV = "./rejected_detections.csv"
 VERIFIED_SPECIES_CSV = "./verified_species.csv"
+BIRD_MASSES_CSV = "./bird_masses.csv"
 EBIRD_CHECKLIST_JSON = "./ebird_checklist_US-NM.json"
 OUT_DIR = "./docs"
 
@@ -84,52 +85,45 @@ BIRD_MAX_DIM_PX = 380
 BIRD_WEBP_QUALITY = 84
 MASK_GRID_WIDTH = 32   # Downsampled alpha-mask width for fast JS spiral packing
 
-# Approximate adult mean body mass (grams) for proportional collage sizing
-BIRD_MASS_G = {
-    "Trumpeter Swan": 11500.0,
-    "Tundra Swan": 6500.0,
-    "Canada Goose": 4000.0,
-    "Great Horned Owl": 1400.0,
-    "Common Raven": 1200.0,
-    "Mallard": 1100.0,
-    "American Coot": 650.0,
-    "American Crow": 450.0,
-    "Rock Pigeon": 350.0,
-    "Greater Roadrunner": 300.0,
-    "Eurasian Collared-Dove": 200.0,
-    "Western Screech-Owl": 175.0,
-    "Eastern Screech-Owl": 165.0,
-    "White-winged Dove": 150.0,
-    "Northern Flicker": 130.0,
-    "Mourning Dove": 120.0,
-    "Woodhouse's Scrub-Jay": 85.0,
-    "European Starling": 82.0,
-    "Northern Shrike": 66.0,
-    "Bendire's Thrasher": 62.0,
-    "Common Nighthawk": 62.0,
-    "Evening Grosbeak": 60.0,
-    "Flammulated Owl": 56.0,
-    "Black-billed Cuckoo": 52.0,
-    "Inca Dove": 47.0,
-    "Cedar Waxwing": 32.0,
-    "Ladder-backed Woodpecker": 32.0,
-    "Common Ground Dove": 30.0,
-    "Downy Woodpecker": 27.0,
-    "Western Bluebird": 27.0,
-    "Lapland Longspur": 26.0,
-    "Phainopepla": 24.0,
-    "Say's Phoebe": 21.0,
-    "House Finch": 21.0,
-    "Savannah Sparrow": 20.0,
-    "Dark-eyed Junco": 19.0,
-    "Blackpoll Warbler": 12.0,
-    "Canyon Wren": 11.0,
-    "Lesser Goldfinch": 9.5,
-    "Bushtit": 5.3,
-    "Anna's Hummingbird": 4.3,
-    "Rufous Hummingbird": 3.4,
-}
+# Optional per-species body mass overrides (grams); primary source is BIRD_MASSES_CSV (AVONET, ~11,784 species)
+BIRD_MASS_G = {}
 DEFAULT_BIRD_MASS_G = 45.0
+
+
+def load_bird_masses(path=BIRD_MASSES_CSV):
+    """Load {scientific_name_lower: mass_g} from bird_masses.csv (AVONET, Tobias et al. 2022)."""
+    masses = {}
+    if not os.path.exists(path):
+        return masses
+    try:
+        df_m = pd.read_csv(path)
+        for _, r in df_m.iterrows():
+            sci = str(r.get("scientific_name", "") or "").strip().lower()
+            try:
+                m = float(r.get("mass_g"))
+            except (TypeError, ValueError):
+                continue
+            if sci and m > 0:
+                masses[sci] = m
+    except Exception as e:
+        print(f"    Note: could not load {path} ({e}); falling back to defaults.")
+    return masses
+
+
+def lookup_bird_mass(common_name, sci_name, avonet_masses):
+    """Look up adult mean body mass (g): manual override -> AVONET scientific name -> default."""
+    if common_name in BIRD_MASS_G:
+        return float(BIRD_MASS_G[common_name]), True
+    sci_k = str(sci_name or "").strip().lower()
+    if sci_k in avonet_masses:
+        return avonet_masses[sci_k], True
+    alias = SCIENTIFIC_NAME_ALIASES.get(sci_k)
+    if alias and alias in avonet_masses:
+        return avonet_masses[alias], True
+    for old_n, new_n in SCIENTIFIC_NAME_ALIASES.items():
+        if new_n == sci_k and old_n in avonet_masses:
+            return avonet_masses[old_n], True
+    return DEFAULT_BIRD_MASS_G, False
 
 _LOW_FREQ_KEYWORDS = ("owl", "dove", "pigeon", "loon", "bittern", "grouse", "rail", "turkey")
 _AUDIOMOTH_ICMT_RE = re.compile(
@@ -1995,24 +1989,31 @@ def main():
     if ENABLE_BIRD_COLLAGE:
         print(f"3b/4 Fetching & optimizing illustrations ({AVIAN_BUNDLE_ID})...")
         bundle_index = load_avian_bundle_index(AVIAN_BUNDLE_ID)
+        avonet_masses = load_bird_masses(BIRD_MASSES_CSV)
         sp_sci_pairs = (
             det_df[["common_name", "scientific_name"]]
             .drop_duplicates("common_name")
             .sort_values("common_name")
         )
         missing_art = []
+        missing_mass = []
         for _, r in sp_sci_pairs.iterrows():
             sp = r["common_name"]
             sci = str(r.get("scientific_name", "") or "")
             rel = prepare_bird_illustration(sci, birds_dir, bundle_index=bundle_index)
             if rel:
-                rel["mass_g"] = float(BIRD_MASS_G.get(sp, DEFAULT_BIRD_MASS_G))
+                mass_g, found_mass = lookup_bird_mass(sp, sci, avonet_masses)
+                rel["mass_g"] = mass_g
+                if not found_mass:
+                    missing_mass.append(f"{sp} ({sci})")
                 birds_map[sp] = rel
             else:
                 missing_art.append(sp)
         print(f"    Illustrated {len(birds_map)}/{len(sp_sci_pairs)} species.")
         if missing_art:
             print(f"    Not in AvianVisitors repo ({len(missing_art)}): {', '.join(missing_art)}")
+        if missing_mass:
+            print(f"    Warning: missing body mass ({len(missing_mass)}, using {DEFAULT_BIRD_MASS_G:g}g): {', '.join(missing_mass)}")
 
 
     verified_species = []
