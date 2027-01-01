@@ -1218,10 +1218,21 @@ function packSpiralCollage(items, canvasW, canvasH) {
   for (let i = 0; i < sorted.length; i++) {
     const { s, score } = sorted[i];
     const aspect = s.meta.aspect || 1.0;
-    const targetAreaPx = Math.max(1450, (areaBudget * score) / scoreSum);
+    const targetAreaPx = Math.max(1200, (areaBudget * score) / scoreSum);
     let wPx = Math.sqrt(targetAreaPx / Math.max(0.35, aspect));
-    wPx = Math.max(42, Math.min(canvasW * 0.32, wPx));
     let hPx = wPx * aspect;
+    // Enforce minimum clickable size on the longer dimension (avoids blowing up tall narrow birds like woodpeckers)
+    const minLongPx = 34;
+    if (Math.max(wPx, hPx) < minLongPx) {
+      const k = minLongPx / Math.max(wPx, hPx);
+      wPx *= k;
+      hPx *= k;
+    }
+    if (wPx > canvasW * 0.32) {
+      const k = (canvasW * 0.32) / wPx;
+      wPx *= k;
+      hPx *= k;
+    }
     if (hPx > canvasH * 0.56) {
       const k = (canvasH * 0.56) / hPx;
       hPx *= k;
