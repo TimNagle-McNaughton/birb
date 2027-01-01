@@ -97,29 +97,124 @@ BIRD_MAX_DIM_PX = 380
 BIRD_WEBP_QUALITY = 84
 MASK_GRID_WIDTH = 32  # Downsampled alpha-mask width for fast JS spiral packing
 
-# Optional per-species body mass overrides (grams); primary source is BIRD_MASSES_CSV (AVONET, ~11,784 species)
+# Optional per-species body mass overrides (grams); primary source is BIRD_MASSES_CSV (AVONET, ~12,310 species)
 BIRD_MASS_G = {}
 DEFAULT_BIRD_MASS_G = 45.0
 
+WATER_ORDERS = {
+    "Anseriformes",
+    "Gaviiformes",
+    "Podicipediformes",
+    "Pelecaniformes",
+    "Suliformes",
+    "Charadriiformes",
+    "Phoenicopteriformes",
+}
+WATER_FAMILIES = {
+    "Gruidae",
+    "Rallidae",
+    "Ardeidae",
+    "Threskiornithidae",
+    "Alcedinidae",
+    "Cinclidae",
+}
+RAPTOR_ORDERS = {"Strigiformes", "Accipitriformes", "Falconiformes", "Cathartiformes"}
+CLIMBER_FAMILIES = {"Picidae", "Sittidae", "Certhiidae"}
+DOVE_FAMILIES = {"Columbidae"}
+CORVID_FAMILIES = {"Corvidae"}
 
-def load_bird_masses(path=BIRD_MASSES_CSV):
-    """Load {scientific_name_lower: mass_g} from bird_masses.csv (AVONET, Tobias et al. 2022)."""
-    masses = {}
+
+def load_bird_traits(path=BIRD_MASSES_CSV):
+    """Load {scientific_name_lower: {mass_g, order, family, migration}} from bird_masses.csv (AVONET)."""
+    traits = {}
     if not os.path.exists(path):
-        return masses
+        return traits
     try:
         df_m = pd.read_csv(path)
         for _, r in df_m.iterrows():
             sci = str(r.get("scientific_name", "") or "").strip().lower()
+            if not sci:
+                continue
+            mass_val = None
             try:
                 m = float(r.get("mass_g"))
+                if m > 0:
+                    mass_val = m
             except (TypeError, ValueError):
-                continue
-            if sci and m > 0:
-                masses[sci] = m
+                pass
+            mig_raw = r.get("migration", "")
+            mig = ""
+            if pd.notna(mig_raw) and str(mig_raw).strip():
+                try:
+                    mig = str(int(float(mig_raw)))
+                except (TypeError, ValueError):
+                    mig = str(mig_raw).strip()
+            traits[sci] = {
+                "mass_g": mass_val,
+                "order": (
+                    str(r.get("order", "") or "").strip()
+                    if pd.notna(r.get("order", ""))
+                    else ""
+                ),
+                "family": (
+                    str(r.get("family", "") or "").strip()
+                    if pd.notna(r.get("family", ""))
+                    else ""
+                ),
+                "migration": mig,
+            }
     except Exception as e:
         print(f"    Note: could not load {path} ({e}); falling back to defaults.")
-    return masses
+    return traits
+
+
+def lookup_bird_trait(sci_name, avonet_traits):
+    """Look up AVONET trait dict by scientific name (checking taxonomy aliases)."""
+    sci_k = str(sci_name or "").strip().lower()
+    if sci_k in avonet_traits:
+        return avonet_traits[sci_k]
+    alias = SCIENTIFIC_NAME_ALIASES.get(sci_k)
+    if alias and alias in avonet_traits:
+        return avonet_traits[alias]
+    for old_n, new_n in SCIENTIFIC_NAME_ALIASES.items():
+        if new_n == sci_k and old_n in avonet_traits:
+            return avonet_traits[old_n]
+    return None
+
+
+def compute_species_tags(sci_name, avonet_traits):
+    """Derive themed slice tags for a species from AVONET order, family, and migration."""
+    t = lookup_bird_trait(sci_name, avonet_traits)
+    if not t:
+        return []
+    tags = []
+    order = t.get("order", "")
+    fam = t.get("family", "")
+    mig = t.get("migration", "")
+    if order in WATER_ORDERS or fam in WATER_FAMILIES:
+        tags.append("water")
+    if order in RAPTOR_ORDERS:
+        tags.append("raptors")
+    if mig in ("1", "2"):
+        tags.append("year_round")
+    elif mig == "3":
+        tags.append("migratory")
+    if fam in CLIMBER_FAMILIES:
+        tags.append("climbers")
+    if fam in DOVE_FAMILIES:
+        tags.append("doves")
+    if fam in CORVID_FAMILIES:
+        tags.append("corvids")
+    return tags
+
+
+def load_bird_masses(path=BIRD_MASSES_CSV):
+    """Load {scientific_name_lower: mass_g} from bird_masses.csv (AVONET, Tobias et al. 2022)."""
+    return {
+        k: v["mass_g"]
+        for k, v in load_bird_traits(path).items()
+        if v.get("mass_g") is not None
+    }
 
 
 def lookup_bird_mass(common_name, sci_name, avonet_masses):
@@ -979,6 +1074,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .collage-tip.show { opacity: 1; }
   .collage-note { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+  .slice-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .slice-btn {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    cursor: pointer;
+    font-weight: 600;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .slice-btn:hover:not(:disabled) { border-color: var(--accent); background: #eef6f0; }
+  .slice-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .slice-btn:disabled { opacity: 0.42; cursor: default; }
+  .slice-btn .sc { font-weight: 500; opacity: 0.78; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .slice-sep { color: var(--border); margin: 0 2px; user-select: none; }
   .bird-gallery {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
@@ -1037,6 +1155,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </span>
     </h2>
     <div id="collage-wrap"></div>
+    <div class="slice-bar" id="slice-bar" role="group" aria-label="Themed bird slices"></div>
     <div class="collage-note" id="collage-note"></div>
   </section>
 
@@ -1137,13 +1256,35 @@ const poseFlightBtn = document.getElementById("pose-flight");
 const scaleLogBtn = document.getElementById("scale-log");
 const scaleLinearBtn = document.getElementById("scale-linear");
 const freqToggleBtn = document.getElementById("freq-toggle");
+const sliceBar = document.getElementById("slice-bar");
 let verifiedOnly = false;
+let activeSlice = "";
 let collageView = "collage";
 let birdPose = "perched";
 let barScale = "log";
 let freqExpanded = false;
 let activeSection = "";
 const VALID_SECTIONS = new Set(["top", "collage", "frequency", "hourly", "clips"]);
+const SLICE_DEFS = [
+  { id: "", label: "All" },
+  { sep: true },
+  { id: "year_round", label: "Year-Round" },
+  { id: "migratory", label: "Migratory" },
+  { sep: true },
+  { id: "water", label: "Water & Pond" },
+  { id: "raptors", label: "Raptors & Owls" },
+  { id: "climbers", label: "Woodpeckers & Climbers" },
+  { id: "doves", label: "Doves & Pigeons" },
+  { id: "corvids", label: "Corvids" },
+];
+const VALID_SLICES = new Set(SLICE_DEFS.filter(s => s.id).map(s => s.id));
+const SLICE_LABELS = Object.fromEntries(SLICE_DEFS.filter(s => s.id).map(s => [s.id, s.label]));
+
+function matchesSlice(sp, sliceId) {
+  if (!sliceId) return true;
+  const tags = (DATA.tags && DATA.tags[sp]) || [];
+  return tags.includes(sliceId);
+}
 
 function hashSeed(str) {
   let h = 2166136261;
@@ -1440,10 +1581,38 @@ function renderCollage(allSpStatsAtConf, spFilter) {
       });
     });
   }
-  const scopeLabel = verifiedOnly ? "verified" : "detected";
+  const scopeLabel = [
+    verifiedOnly ? "verified" : "",
+    activeSlice ? SLICE_LABELS[activeSlice].toLowerCase() : "",
+  ].filter(Boolean).join(" ") || "detected";
   note.textContent = missing.length
     ? `${withArt.length} of ${allSpStatsAtConf.length} ${scopeLabel} species illustrated · Not yet illustrated: ${missing.join(", ")}`
     : `All ${withArt.length} ${scopeLabel} species illustrated · Center-out spiral packing scaled by adult body mass`;
+}
+
+function renderSliceBar(minConf, query) {
+  const baseSpecies = new Set();
+  for (const d of DATA.detections) {
+    if (d.conf < minConf) continue;
+    if (verifiedOnly && !isVerifiedSp(d.sp)) continue;
+    if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) continue;
+    baseSpecies.add(d.sp);
+  }
+  const spList = Array.from(baseSpecies);
+  sliceBar.innerHTML = SLICE_DEFS.map(def => {
+    if (def.sep) return `<span class="slice-sep">|</span>`;
+    const cnt = def.id ? spList.filter(sp => matchesSlice(sp, def.id)).length : spList.length;
+    const active = activeSlice === def.id ? " active" : "";
+    const dis = (def.id && cnt === 0 && !active) ? " disabled" : "";
+    return `<button type="button" class="slice-btn${active}" data-slice="${esc(def.id)}"${dis}>${esc(def.label)}<span class="sc">(${cnt})</span></button>`;
+  }).join("");
+  sliceBar.querySelectorAll(".slice-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.slice || "";
+      activeSlice = (activeSlice === next) ? "" : next;
+      render();
+    });
+  });
 }
 
 slider.min = DATA.meta.min_conf.toFixed(2);
@@ -1473,6 +1642,7 @@ function getFilteredDetections(minConf, spFilter, query) {
   return DATA.detections.filter(d => {
     if (d.conf < minConf) return false;
     if (verifiedOnly && !isVerifiedSp(d.sp)) return false;
+    if (activeSlice && !matchesSlice(d.sp, activeSlice)) return false;
     if (spFilter && d.sp !== spFilter) return false;
     if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) return false;
     return true;
@@ -1485,10 +1655,14 @@ function populateSpeciesSelect(minConf) {
   for (const d of DATA.detections) {
     if (d.conf < minConf) continue;
     if (verifiedOnly && !isVerifiedSp(d.sp)) continue;
+    if (activeSlice && !matchesSlice(d.sp, activeSlice)) continue;
     counts[d.sp] = (counts[d.sp] || 0) + 1;
   }
   const names = Object.keys(counts).sort();
-  speciesSelect.innerHTML = `<option value="">${verifiedOnly ? "All verified" : "All species"} (${names.length})</option>` +
+  const baseLbl = activeSlice
+    ? `All ${SLICE_LABELS[activeSlice]}`
+    : (verifiedOnly ? "All verified" : "All species");
+  speciesSelect.innerHTML = `<option value="">${esc(baseLbl)} (${names.length})</option>` +
     names.map(n => `<option value="${esc(n)}">${esc(n)} (${counts[n]})</option>`).join("");
   if (names.includes(current)) speciesSelect.value = current;
 }
@@ -1534,6 +1708,7 @@ function render(openOverride = null) {
   for (const d of DATA.detections) {
     if (d.conf < minConf) continue;
     if (verifiedOnly && !isVerifiedSp(d.sp)) continue;
+    if (activeSlice && !matchesSlice(d.sp, activeSlice)) continue;
     if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) continue;
     if (!allSpMap[d.sp]) allSpMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
     allSpMap[d.sp].count += 1;
@@ -1541,6 +1716,7 @@ function render(openOverride = null) {
   }
   const allSpAtConf = Object.values(allSpMap).sort((a, b) => b.count - a.count || b.maxConf - a.maxConf);
   renderCollage(allSpAtConf, spFilter);
+  renderSliceBar(minConf, query);
 
   // Bar chart (collapsible)
   const barEl = document.getElementById("bar-chart");
@@ -1664,6 +1840,7 @@ function syncHashState() {
   if (collageView !== "collage") params.set("view", collageView);
   if (birdPose !== "perched") params.set("pose", birdPose);
   if (verifiedOnly) params.set("verified", "1");
+  if (activeSlice) params.set("slice", activeSlice);
   if (barScale !== "log") params.set("scale", barScale);
   const str = params.toString();
   let nextHash = "";
@@ -1702,6 +1879,8 @@ function applyHashState() {
   verifiedOnly = params.get("verified") === "1";
   verAllBtn.classList.toggle("active", !verifiedOnly);
   verOnlyBtn.classList.toggle("active", verifiedOnly);
+  const sl = params.get("slice") || "";
+  activeSlice = VALID_SLICES.has(sl) ? sl : "";
   populateSpeciesSelect(parseFloat(slider.value));
   const sp = params.get("species") || "";
   speciesSelect.value = Array.from(speciesSelect.options).some(o => o.value === sp) ? sp : "";
@@ -1908,6 +2087,7 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   verifiedOnly = false;
   verAllBtn.classList.add("active");
   verOnlyBtn.classList.remove("active");
+  activeSlice = "";
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
   poseFlightBtn.classList.remove("active");
@@ -2165,16 +2345,25 @@ def main():
             sun_by_date[d.isoformat()] = compute_solar_times_local(
                 d, s_lat, s_lon, TIME_ZONE
             )
+    avonet_traits = load_bird_traits(BIRD_MASSES_CSV)
+    avonet_masses = {
+        k: v["mass_g"] for k, v in avonet_traits.items() if v.get("mass_g") is not None
+    }
+    sp_sci_pairs = (
+        det_df[["common_name", "scientific_name"]]
+        .drop_duplicates("common_name")
+        .sort_values("common_name")
+    )
+    species_tags = {
+        r["common_name"]: compute_species_tags(
+            str(r.get("scientific_name", "") or ""), avonet_traits
+        )
+        for _, r in sp_sci_pairs.iterrows()
+    }
     birds_map = {}
     if ENABLE_BIRD_COLLAGE:
         print(f"3b/4 Fetching & optimizing illustrations ({AVIAN_BUNDLE_ID})...")
         bundle_index = load_avian_bundle_index(AVIAN_BUNDLE_ID)
-        avonet_masses = load_bird_masses(BIRD_MASSES_CSV)
-        sp_sci_pairs = (
-            det_df[["common_name", "scientific_name"]]
-            .drop_duplicates("common_name")
-            .sort_values("common_name")
-        )
         missing_art = []
         missing_mass = []
         for _, r in sp_sci_pairs.iterrows():
@@ -2226,6 +2415,7 @@ def main():
         "detections": det_records,
         "clips": clips_by_sp,
         "birds": birds_map,
+        "tags": species_tags,
         "verified": verified_species,
     }
 
