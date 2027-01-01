@@ -916,7 +916,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     margin-top: 24px;
   }
   /* Japanese Woodblock Bird Collage */
-  .collage-controls { display: inline-flex; gap: 6px; align-items: center; }
+  .collage-controls { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .collage-controls button { padding: 4px 10px; font-size: 11.5px; }
   .collage-controls button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .collage-canvas {
@@ -1026,6 +1026,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <h2>
       <span>Detected Birds Collage<a class="sec-link" href="#collage" data-sec="collage" title="Direct link to collage">#</a> <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
       <span class="collage-controls">
+        <button id="ver-all" class="active" type="button">All</button>
+        <button id="ver-only" type="button">Verified &#10003;</button>
+        <span style="color:var(--border);margin:0 2px;">|</span>
         <button id="pose-perched" class="active" type="button">Perched</button>
         <button id="pose-flight" type="button">In Flight</button>
         <span style="color:var(--border);margin:0 2px;">|</span>
@@ -1073,9 +1076,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <span class="collage-controls">
         <button id="scale-log" class="active" type="button">Log</button>
         <button id="scale-linear" type="button">Linear</button>
+        <span style="color:var(--border);margin:0 2px;">|</span>
+        <button id="freq-toggle" type="button" aria-expanded="false">Expand</button>
       </span>
     </h2>
-    <div class="bars" id="bar-chart"></div>
+    <div class="bars" id="bar-chart" style="display:none"></div>
   </section>
 
   <section class="card" id="hourly">
@@ -1123,15 +1128,20 @@ const confVal = document.getElementById("conf-val");
 const speciesSelect = document.getElementById("species-select");
 const searchInput = document.getElementById("search-input");
 const sortSelect = document.getElementById("sort-select");
+const verAllBtn = document.getElementById("ver-all");
+const verOnlyBtn = document.getElementById("ver-only");
 const viewCollageBtn = document.getElementById("view-collage");
 const viewGalleryBtn = document.getElementById("view-gallery");
 const posePerchedBtn = document.getElementById("pose-perched");
 const poseFlightBtn = document.getElementById("pose-flight");
 const scaleLogBtn = document.getElementById("scale-log");
 const scaleLinearBtn = document.getElementById("scale-linear");
+const freqToggleBtn = document.getElementById("freq-toggle");
+let verifiedOnly = false;
 let collageView = "collage";
 let birdPose = "perched";
 let barScale = "log";
+let freqExpanded = false;
 let activeSection = "";
 const VALID_SECTIONS = new Set(["top", "collage", "frequency", "hourly", "clips"]);
 
@@ -1430,9 +1440,10 @@ function renderCollage(allSpStatsAtConf, spFilter) {
       });
     });
   }
+  const scopeLabel = verifiedOnly ? "verified" : "detected";
   note.textContent = missing.length
-    ? `${withArt.length} of ${allSpStatsAtConf.length} detected species illustrated · Not yet illustrated: ${missing.join(", ")}`
-    : `All ${withArt.length} detected species illustrated · Center-out spiral packing scaled by adult body mass`;
+    ? `${withArt.length} of ${allSpStatsAtConf.length} ${scopeLabel} species illustrated · Not yet illustrated: ${missing.join(", ")}`
+    : `All ${withArt.length} ${scopeLabel} species illustrated · Center-out spiral packing scaled by adult body mass`;
 }
 
 slider.min = DATA.meta.min_conf.toFixed(2);
@@ -1461,6 +1472,7 @@ function rateColor(rate, maxRate) {
 function getFilteredDetections(minConf, spFilter, query) {
   return DATA.detections.filter(d => {
     if (d.conf < minConf) return false;
+    if (verifiedOnly && !isVerifiedSp(d.sp)) return false;
     if (spFilter && d.sp !== spFilter) return false;
     if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) return false;
     return true;
@@ -1471,10 +1483,12 @@ function populateSpeciesSelect(minConf) {
   const current = speciesSelect.value;
   const counts = {};
   for (const d of DATA.detections) {
-    if (d.conf >= minConf) counts[d.sp] = (counts[d.sp] || 0) + 1;
+    if (d.conf < minConf) continue;
+    if (verifiedOnly && !isVerifiedSp(d.sp)) continue;
+    counts[d.sp] = (counts[d.sp] || 0) + 1;
   }
   const names = Object.keys(counts).sort();
-  speciesSelect.innerHTML = `<option value="">All species (${names.length})</option>` +
+  speciesSelect.innerHTML = `<option value="">${verifiedOnly ? "All verified" : "All species"} (${names.length})</option>` +
     names.map(n => `<option value="${esc(n)}">${esc(n)} (${counts[n]})</option>`).join("");
   if (names.includes(current)) speciesSelect.value = current;
 }
@@ -1519,6 +1533,7 @@ function render(openOverride = null) {
   const allSpMap = {};
   for (const d of DATA.detections) {
     if (d.conf < minConf) continue;
+    if (verifiedOnly && !isVerifiedSp(d.sp)) continue;
     if (query && !d.sp.toLowerCase().includes(query) && !d.sci.toLowerCase().includes(query)) continue;
     if (!allSpMap[d.sp]) allSpMap[d.sp] = { sp: d.sp, sci: d.sci, count: 0, maxConf: 0 };
     allSpMap[d.sp].count += 1;
@@ -1527,10 +1542,14 @@ function render(openOverride = null) {
   const allSpAtConf = Object.values(allSpMap).sort((a, b) => b.count - a.count || b.maxConf - a.maxConf);
   renderCollage(allSpAtConf, spFilter);
 
-  // Bar chart
+  // Bar chart (collapsible)
   const barEl = document.getElementById("bar-chart");
-  document.getElementById("bar-hint").textContent =
-    `${barScale === "log" ? "Log scale" : "Linear scale"} · click a bar to filter`;
+  barEl.style.display = freqExpanded ? "" : "none";
+  freqToggleBtn.textContent = freqExpanded ? "Collapse" : `Expand (${spStats.length})`;
+  freqToggleBtn.setAttribute("aria-expanded", String(freqExpanded));
+  document.getElementById("bar-hint").textContent = freqExpanded
+    ? `${barScale === "log" ? "Log scale" : "Linear scale"} · click a bar to filter`
+    : `${spStats.length} species · click Expand to view chart`;
   if (!spStats.length) {
     barEl.innerHTML = `<div class="empty">No detections match your current filters.</div>`;
   } else {
@@ -1644,6 +1663,7 @@ function syncHashState() {
   if (sortSelect.value && sortSelect.value !== "count") params.set("sort", sortSelect.value);
   if (collageView !== "collage") params.set("view", collageView);
   if (birdPose !== "perched") params.set("pose", birdPose);
+  if (verifiedOnly) params.set("verified", "1");
   if (barScale !== "log") params.set("scale", barScale);
   const str = params.toString();
   let nextHash = "";
@@ -1679,6 +1699,9 @@ function applyHashState() {
   } else {
     slider.value = DATA.meta.min_conf.toFixed(2);
   }
+  verifiedOnly = params.get("verified") === "1";
+  verAllBtn.classList.toggle("active", !verifiedOnly);
+  verOnlyBtn.classList.toggle("active", verifiedOnly);
   populateSpeciesSelect(parseFloat(slider.value));
   const sp = params.get("species") || "";
   speciesSelect.value = Array.from(speciesSelect.options).some(o => o.value === sp) ? sp : "";
@@ -1697,6 +1720,7 @@ function applyHashState() {
   barScale = scale === "linear" ? "linear" : "log";
   scaleLogBtn.classList.toggle("active", barScale === "log");
   scaleLinearBtn.classList.toggle("active", barScale === "linear");
+  if (activeSection === "frequency") freqExpanded = true;
 }
 
 function fmtHour(h) {
@@ -1831,6 +1855,22 @@ scaleLinearBtn.addEventListener("click", () => {
   scaleLogBtn.classList.remove("active");
   render();
 });
+freqToggleBtn.addEventListener("click", () => {
+  freqExpanded = !freqExpanded;
+  render();
+});
+verAllBtn.addEventListener("click", () => {
+  verifiedOnly = false;
+  verAllBtn.classList.add("active");
+  verOnlyBtn.classList.remove("active");
+  render();
+});
+verOnlyBtn.addEventListener("click", () => {
+  verifiedOnly = true;
+  verOnlyBtn.classList.add("active");
+  verAllBtn.classList.remove("active");
+  render();
+});
 posePerchedBtn.addEventListener("click", () => {
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
@@ -1865,6 +1905,9 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   collageView = "collage";
   viewCollageBtn.classList.add("active");
   viewGalleryBtn.classList.remove("active");
+  verifiedOnly = false;
+  verAllBtn.classList.add("active");
+  verOnlyBtn.classList.remove("active");
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
   poseFlightBtn.classList.remove("active");
