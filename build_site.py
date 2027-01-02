@@ -1144,8 +1144,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <h2>
       <span>Detected Birds Collage<a class="sec-link" href="#collage" data-sec="collage" title="Direct link to collage">#</a> <span class="hint" id="collage-hint">Sized by body mass (largest at center) &middot; click a bird to filter</span></span>
       <span class="collage-controls">
-        <button id="ver-all" class="active" type="button">All</button>
-        <button id="ver-only" type="button">Verified &#10003;</button>
+        <button id="ver-all" type="button">All</button>
+        <button id="ver-only" class="active" type="button">Verified &#10003;</button>
         <span style="color:var(--border);margin:0 2px;">|</span>
         <button id="pose-perched" class="active" type="button">Perched</button>
         <button id="pose-flight" type="button">In Flight</button>
@@ -1257,7 +1257,8 @@ const scaleLogBtn = document.getElementById("scale-log");
 const scaleLinearBtn = document.getElementById("scale-linear");
 const freqToggleBtn = document.getElementById("freq-toggle");
 const sliceBar = document.getElementById("slice-bar");
-let verifiedOnly = false;
+const DEFAULT_VERIFIED_ONLY = (DATA.verified || []).length > 0;
+let verifiedOnly = DEFAULT_VERIFIED_ONLY;
 let activeSlice = "";
 let collageView = "collage";
 let birdPose = "perched";
@@ -1839,7 +1840,7 @@ function syncHashState() {
   if (sortSelect.value && sortSelect.value !== "count") params.set("sort", sortSelect.value);
   if (collageView !== "collage") params.set("view", collageView);
   if (birdPose !== "perched") params.set("pose", birdPose);
-  if (verifiedOnly) params.set("verified", "1");
+  if (verifiedOnly !== DEFAULT_VERIFIED_ONLY) params.set("verified", verifiedOnly ? "1" : "0");
   if (activeSlice) params.set("slice", activeSlice);
   if (barScale !== "log") params.set("scale", barScale);
   const str = params.toString();
@@ -1876,7 +1877,8 @@ function applyHashState() {
   } else {
     slider.value = DATA.meta.min_conf.toFixed(2);
   }
-  verifiedOnly = params.get("verified") === "1";
+  const verParam = params.get("verified");
+  verifiedOnly = verParam === "0" ? false : (verParam === "1" ? true : DEFAULT_VERIFIED_ONLY);
   verAllBtn.classList.toggle("active", !verifiedOnly);
   verOnlyBtn.classList.toggle("active", verifiedOnly);
   const sl = params.get("slice") || "";
@@ -2084,9 +2086,9 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   collageView = "collage";
   viewCollageBtn.classList.add("active");
   viewGalleryBtn.classList.remove("active");
-  verifiedOnly = false;
-  verAllBtn.classList.add("active");
-  verOnlyBtn.classList.remove("active");
+  verifiedOnly = DEFAULT_VERIFIED_ONLY;
+  verAllBtn.classList.toggle("active", !verifiedOnly);
+  verOnlyBtn.classList.toggle("active", verifiedOnly);
   activeSlice = "";
   birdPose = "perched";
   posePerchedBtn.classList.add("active");
