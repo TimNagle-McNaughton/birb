@@ -15,12 +15,13 @@ All raw audio stays on your computer. Only compact preview clips, zoomed spectro
   - Click **Verify** on a species header to save it to `verified_species.csv`.
   - Cleaned, zoomed `viridis` spectrograms (200 Hz high-pass filter, white BirdNET window markers) and log-scaled detection frequency plots.
 - **Interactive static website (`build_site.py` -> `docs/`):**
-  - **Japanese Woodblock Bird Collage:** Uses the `official-japanese-woodblock-us` set from [AvianVisitors](https://github.com/Twarner491/AvianVisitors) (CC BY-NC-SA 4.0) with real body-mass sizing, center-out spiral alpha-mask packing, **Perched | In Flight** toggle, **Collage | Gallery** toggle, and click-to-filter.
+  - **Japanese Woodblock Bird Collage:** Uses the `official-japanese-woodblock-us` set from [AvianVisitors](https://github.com/Twarner491/AvianVisitors) (CC BY-NC-SA 4.0) with real AVONET body-mass sizing (`bird_masses.csv`), center-out spiral alpha-mask packing, **All | Verified** toggle, **Perched | In Flight** toggle, **Collage | Gallery** toggle, and click-to-filter.
+  - **Verified-first default view:** When `verified_species.csv` contains verified species, the dashboard opens in **Verified** mode by default (filtering the collage, stats, charts, and clips to ear-verified species) with an **All** button one click away to include unverified candidates. If `verified_species.csv` is empty, it automatically falls back to **All** so a fresh setup is never blank.
+  - **Themed collage slice pills:** One-click filter pills below the collage (**Year-Round**, **Migratory**, **Water & Pond**, **Raptors & Owls**, **Woodpeckers & Climbers**, **Doves & Pigeons**, and **Corvids**) automatically derived from AVONET taxonomy and migration data in `bird_masses.csv` with live species counts.
   - **Audio-synced spectrogram playhead:** Moving vertical playhead synced to `<audio>` playback with click-to-seek directly on the spectrogram.
-  - **Detection Frequency chart:** Defaults to a **Log** scale (with a **Log | Linear** toggle) so common species do not flatten rare visitors.
+  - **Collapsible Detection Frequency chart:** Defaults to collapsed (`Expand (N)` / `Collapse`) to keep the page compact, with a **Log | Linear** scale toggle (defaulting to **Log**) so common species do not flatten rare visitors.
   - **Effort-normalized 24-hour heatmap with solar shading:** Shows detections per recorded hour, masks unrecorded hours in gray, and draws a multi-season **Night / Twilight / Daylight** bar computed from `SITE_APPROX_COORDS` (automatically handles daylight saving time across years).
-  - **Verified checkmarks:** All species are displayed on the site, with a green checkmark badge next to species you have verified by ear.
-  - **Shareable links:** Active filters (`conf`, `species`, `q`, `sort`, `view`, `pose`, `scale`) sync to the URL hash, with a one-click **Copy link** button.
+  - **Shareable links & section anchors:** Direct `#` anchor links on every section header (`#top`, `#collage`, `#frequency`, `#hourly`, `#clips`) and live URL hash syncing for active filters (`conf`, `species`, `q`, `sort`, `verified`, `slice`, `view`, `pose`, `scale`).
 
 ---
 
@@ -195,7 +196,8 @@ GitHub Pages redeploys automatically in ~30 seconds.
 | `detections_cache.csv` | Cached raw BirdNET detections | Optional |
 | `processed_files.csv` | Tracks analyzed files (including 0-detection files) | Optional |
 | `rejected_detections.csv` | Manually masked false positives | Yes |
-| `verified_species.csv` | Species confirmed by ear (shows checkmark badge on site) | Yes |
+| `verified_species.csv` | Species confirmed by ear (shown by default in **Verified** mode with a checkmark badge) | Yes |
+| `bird_masses.csv` | AVONET global bird body mass, order, family, and migration traits (12,310 species) | Yes |
 | `ebird_checklist_*.json` | Cached regional eBird scientific-name checklist | Optional |
 | `docs/` | Generated GitHub Pages website (`index.html`, `clips/`, `specs/`, `birds/`) | Yes |
 | `requirements.txt` | Python package list for setup | Yes |
